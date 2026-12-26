@@ -849,13 +849,7 @@
     // session. Never put the server API key in URL parameters or public markup.
     function getProtectedRequestOptions(options = {}) {
       const opts = { ...options, credentials: 'include' };
-      // Add ngrok Basic Auth header when on ngrok domain (credential must be provided via URL param)
-      if (location.hostname.includes('ngrok')) {
-        const ngrokAuth = CONFIG.ngrokAuth || '';
-        if (ngrokAuth) {
-          opts.headers = { ...opts.headers, 'Authorization': 'Basic ' + btoa(ngrokAuth) };
-        }
-      }
+      opts.headers = { ...opts.headers, 'Bypass-Tunnel-Reminder': 'true' };
       // Always include x-api-key if configured
       if (CONFIG.apiKey) {
         opts.headers = { ...opts.headers, 'x-api-key': CONFIG.apiKey };
@@ -1620,7 +1614,8 @@
         const response = await fetch(CONFIG.folderUrl, {
           method: "POST",
           headers: {
-            "Content-Type": "text/plain;charset=utf-8"
+            "Content-Type": "text/plain;charset=utf-8",
+            "Bypass-Tunnel-Reminder": "true"
           },
           body: JSON.stringify(payload),
           redirect: "follow"
