@@ -141,18 +141,47 @@ function doPost(e) {
     let body = {};
 
     if (e.postData && e.postData.contents) {
-      body = JSON.parse(e.postData.contents);
+      try {
+        body = JSON.parse(e.postData.contents);
+      } catch (ex) {
+        body = { raw: e.postData.contents };
+      }
       if (!action) action = body.action;
+    }
+
+    // Also merge e.parameter into body if needed
+    for (const k in (e.parameter || {})) {
+      if (!body[k] && k !== 'action') body[k] = e.parameter[k];
     }
 
     if (!action) {
       return corsJson({ success: false, error: 'No action specified' }, 400);
     }
 
-    return handleAction(body);
+    const result = handleAction(body);
+
+    if (e.parameter && (e.parameter.iframePost || e.parameter.callback)) {
+      return corsHtmlResponse(result);
+    }
+
+    return corsJson(result);
   } catch (err) {
-    return corsJson({ success: false, error: err.toString() }, 500);
+    const errRes = { success: false, error: err.toString() };
+    if (e && e.parameter && (e.parameter.iframePost || e.parameter.callback)) {
+      return corsHtmlResponse(errRes);
+    }
+    return corsJson(errRes, 500);
   }
+}
+
+function corsHtmlResponse(data) {
+  const jsonStr = JSON.stringify(data);
+  const html = `<!DOCTYPE html><html><body><script>
+    try {
+      window.parent.postMessage(${jsonStr}, "*");
+    } catch(e) {}
+  </script></body></html>`;
+  return HtmlService.createHtmlOutput(html).setSandboxMode(HtmlService.SandboxMode.IFRAME);
 }
 
 /**
