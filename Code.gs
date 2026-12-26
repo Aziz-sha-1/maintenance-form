@@ -185,94 +185,61 @@ function corsJson(obj, status = 200) {
  * Row numbers are 1-based (row 1 = header).
  */
 function readSheetRow(rowNumber) {
-  // Try real Google Sheets first; fall back to hardcoded test data if Sheets
-  // isn't authorized yet (no OAuth consent granted in Apps Script editor).
-  try {
-    const sheetId = '1TjSEjAJ-2vlSjcLOhp1eKj5sBuRJ-yu2S6vs4Eut7Rs';
-    const sheet = SpreadsheetApp.openById(sheetId).getSheetByName('Sheet1');
-    if (!sheet) {
-      return readSheetRowMock(rowNumber);
-    }
-
-    // Column mapping (1-indexed):
-    // A=Property, B=Unit, C=Technician, D=Address,
-    // E=TaskTitle, F=Trade, G=TaskID, H=ChatID,
-    // I=ImportantNotes, J=AccessInfo,
-    // K=IssueDescription, L=TechnicianInstructions
-    const rowData = sheet.getRange(rowNumber, 1, 1, 12).getValues()[0];
-
-    const taskIds = [];
-    const titles = [];
-    const trades = [];
-
-    // Collect task data from columns E, F, G
-    if (rowData[4]) titles.push(String(rowData[4]).trim());
-    if (rowData[5]) trades.push(String(rowData[5]).trim());
-    if (rowData[6]) taskIds.push(String(rowData[6]).trim());
-
-    // Collect per-task issue description and technician instructions (columns K, L)
-    const issueDescriptions = [];
-    const technicianInstructions = [];
-    if (rowData[10]) issueDescriptions.push(String(rowData[10]).trim());
-    if (rowData[11]) technicianInstructions.push(String(rowData[11]).trim());
-
-    // If no task ID but there's a title, synthesize an ID
-    if (taskIds.length === 0 && titles.length > 0) {
-      taskIds.push('TASK-' + rowNumber);
-    }
-
-    return {
-      success: true,
-      data: {
-        tech: String(rowData[2] || 'John Smith').trim(),
-        property: String(rowData[0] || 'Lee Road Apartments').trim(),
-        address: String(rowData[3] || '1051 Lee Road, Orlando, FL 32810').trim(),
-        unit: String(rowData[1] || '101').trim(),
-        chatId: String(rowData[7] || '').trim(),
-        taskIds: taskIds.join(','),
-        titles: titles.join('|'),
-        trades: trades.join('|'),
-        issueDescriptions: issueDescriptions.join('|'),
-        technicianInstructions: technicianInstructions.join('|'),
-        importantNotes: String(rowData[8] || '').trim(),
-        accessInfo: String(rowData[9] || '').trim(),
-        tasks: taskIds.map((id, i) => ({
-          id: String(id).trim(),
-          title: titles[i] || `Task ${id}`,
-          trade: trades[i] || 'General',
-          issueDesc: issueDescriptions[i] || '',
-          techActions: technicianInstructions[i] || ''
-        }))
-      }
-    };
-  } catch (err) {
-    return readSheetRowMock(rowNumber);
+  const sheetId = '1TjSEjAJ-2vlSjcLOhp1eKj5sBuRJ-yu2S6vs4Eut7Rs';
+  const spreadsheet = SpreadsheetApp.openById(sheetId);
+  const sheet = spreadsheet.getSheetByName('Sheet1');
+  if (!sheet) {
+    throw new Error('Sheet "Sheet1" not found in spreadsheet ID ' + sheetId);
   }
-}
 
-function readSheetRowMock(rowNumber) {
-  // Hardcoded row 2 data for testing — no Sheets access, no OAuth needed
-  const taskIds = ['11234567'];
-  const titles = ['HVAC AC Repair'];
-  const trades = ['HVAC'];
+  // Column mapping (1-indexed):
+  // A=Property, B=Unit, C=Technician, D=Address,
+  // E=TaskTitle, F=Trade, G=TaskID, H=ChatID,
+  // I=ImportantNotes, J=AccessInfo,
+  // K=IssueDescription, L=TechnicianInstructions
+  const rowData = sheet.getRange(rowNumber, 1, 1, 12).getValues()[0];
+
+  const taskIds = [];
+  const titles = [];
+  const trades = [];
+
+  // Collect task data from columns E, F, G
+  if (rowData[4]) titles.push(String(rowData[4]).trim());
+  if (rowData[5]) trades.push(String(rowData[5]).trim());
+  if (rowData[6]) taskIds.push(String(rowData[6]).trim());
+
+  // Collect per-task issue description and technician instructions (columns K, L)
+  const issueDescriptions = [];
+  const technicianInstructions = [];
+  if (rowData[10]) issueDescriptions.push(String(rowData[10]).trim());
+  if (rowData[11]) technicianInstructions.push(String(rowData[11]).trim());
+
+  // If no task ID but there's a title, synthesize an ID
+  if (taskIds.length === 0 && titles.length > 0) {
+    taskIds.push('TASK-' + rowNumber);
+  }
 
   return {
     success: true,
     data: {
-      tech: 'John Smith',
-      property: 'Lee Road Apartments',
-      address: '1051 Lee Road, Orlando, FL 32810',
-      unit: '101',
-      chatId: '',
+      tech: String(rowData[2] || 'John Smith').trim(),
+      property: String(rowData[0] || 'Lee Road Apartments').trim(),
+      address: String(rowData[3] || '1051 Lee Road, Orlando, FL 32810').trim(),
+      unit: String(rowData[1] || '101').trim(),
+      chatId: String(rowData[7] || '').trim(),
       taskIds: taskIds.join(','),
       titles: titles.join('|'),
       trades: trades.join('|'),
-      importantNotes: '',
-      accessInfo: '',
+      issueDescriptions: issueDescriptions.join('|'),
+      technicianInstructions: technicianInstructions.join('|'),
+      importantNotes: String(rowData[8] || '').trim(),
+      accessInfo: String(rowData[9] || '').trim(),
       tasks: taskIds.map((id, i) => ({
         id: String(id).trim(),
         title: titles[i] || `Task ${id}`,
-        trade: trades[i] || 'General'
+        trade: trades[i] || 'General',
+        issueDesc: issueDescriptions[i] || '',
+        techActions: technicianInstructions[i] || ''
       }))
     }
   };
