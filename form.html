@@ -1592,52 +1592,34 @@
       return d.toLocaleString('en-US', options);
     }
 
-    function callAppsScriptIframePost(url, payload) {
+    function callAppsScriptJsonp(action, data) {
       return new Promise((resolve, reject) => {
-        const iframeId = 'iframe_post_' + Math.random().toString(36).substring(2);
-        const iframe = document.createElement('iframe');
-        iframe.name = iframeId;
-        iframe.style.display = 'none';
-        document.body.appendChild(iframe);
+        const callbackName = 'jsonp_cb_' + Math.random().toString(36).substring(2);
+        const url = new URL(CONFIG.folderUrl);
+        url.searchParams.set('action', action);
+        url.searchParams.set('callback', callbackName);
+        for (const key in data) {
+          if (Array.isArray(data[key])) {
+            url.searchParams.set(key, JSON.stringify(data[key]));
+          } else {
+            url.searchParams.set(key, data[key]);
+          }
+        }
 
-        const form = document.createElement('form');
-        form.method = 'POST';
-        form.action = url + '&iframePost=true';
-        form.target = iframeId;
-        form.style.display = 'none';
-
-        const input = document.createElement('input');
-        input.type = 'hidden';
-        input.name = 'payload';
-        input.value = JSON.stringify(payload);
-        form.appendChild(input);
-
-        document.body.appendChild(form);
-
-        const handleMessage = (event) => {
-          try {
-            const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-            if (data && (data.success !== undefined || data.error)) {
-              window.removeEventListener('message', handleMessage);
-              setTimeout(() => {
-                try { document.body.removeChild(form); } catch(e) {}
-                try { document.body.removeChild(iframe); } catch(e) {}
-              }, 100);
-              resolve(data);
-            }
-          } catch (e) {}
+        window[callbackName] = function(response) {
+          delete window[callbackName];
+          if (script.parentNode) script.parentNode.removeChild(script);
+          resolve(response);
         };
 
-        window.addEventListener('message', handleMessage);
-
-        setTimeout(() => {
-          window.removeEventListener('message', handleMessage);
-          try { document.body.removeChild(form); } catch(e) {}
-          try { document.body.removeChild(iframe); } catch(e) {}
-          reject(new Error('Iframe post timeout'));
-        }, 15000);
-
-        form.submit();
+        const script = document.createElement('script');
+        script.src = url.toString();
+        script.onerror = function() {
+          delete window[callbackName];
+          if (script.parentNode) script.parentNode.removeChild(script);
+          reject(new Error('JSONP request failed'));
+        };
+        document.body.appendChild(script);
       });
     }
 
@@ -1660,37 +1642,10 @@
           taskIds: CONFIG.taskIds
         };
         
-        let result;
-        try {
-          const response = await fetch(CONFIG.folderUrl, {
-            method: "POST",
-            headers: {
-              "Content-Type": "text/plain;charset=utf-8"
-            },
-            body: JSON.stringify(payload),
-            redirect: "follow"
-          });
+        const result = await callAppsScriptJsonp('ensureFolder', payload);
 
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
-          }
-
-          const responseText = await response.text();
-          try {
-            result = JSON.parse(responseText);
-          } catch (error) {
-            throw new Error(
-              "Backend returned an invalid response: " +
-              responseText.substring(0, 300)
-            );
-          }
-        } catch (fetchErr) {
-          console.warn('[Drive Folder] Fetch failed, falling back to iframe post:', fetchErr);
-          result = await callAppsScriptIframePost(CONFIG.folderUrl, payload);
-        }
-
-        if (!result.success) {
-          throw new Error(result.error || "Drive folder operation failed");
+        if (!result || !result.success) {
+          throw new Error(result?.error || "Drive folder operation failed");
         }
 
         const data = result;
