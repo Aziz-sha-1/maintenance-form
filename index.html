@@ -366,6 +366,8 @@
       taskTrades: params.get('trades') ? decodeURIComponent(params.get('trades')).split('|') : [],
       importantNotes: params.get('importantNotes') || '',
       accessInfo: params.get('accessInfo') || '',
+      signature: params.get('sig') || '',
+      expiration: params.get('exp') || '',
       webhookUrl: '/api/send-pdf',
       statusUrl: '/api/send-status',
       syncUrl: '/api/sync-media',
@@ -780,6 +782,8 @@
     // session. Never put the server API key in URL parameters or public markup.
     function getProtectedRequestOptions(options = {}) {
       const opts = { ...options, credentials: 'include' };
+      if (CONFIG.signature) opts.headers = { ...opts.headers, 'x-signature': CONFIG.signature };
+      if (CONFIG.expiration) opts.headers = { ...opts.headers, 'x-expiration': CONFIG.expiration };
       // Add ngrok Basic Auth header when on ngrok domain
       if (location.hostname.includes('ngrok')) {
         const auth = btoa('test:T5jMRCi0BnbM3CaDtRnR0xVP');
@@ -971,7 +975,7 @@
         renderAccessLog();
         renderGlobalSupplyRuns();
         showProgress('Step 7: Loading PDF library...');
-        await loadJsPDF();
+        try { await loadJsPDF(); } catch (e) { console.warn('PDF library unavailable: ' + e.message); }
         showProgress('Step 8: Setup complete, hiding loading screen...');
 
         window.addEventListener('beforeunload', async () => {
@@ -1567,7 +1571,6 @@
       const key = media?.tempId || media?.driveFileId;
       if (!media || !key || !media.driveFileId || !imageLike(media) || driveOriginalUrls.has(key)) return;
       const headers = { 'Content-Type': 'application/json' };
-      if (CONFIG.apiKey) headers['x-api-key'] = CONFIG.apiKey;
       const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-image.jpg' }) }));
       if (!response.ok) throw new Error(`Media download returned HTTP ${response.status}`);
       const blob = await response.blob();
@@ -2805,7 +2808,7 @@
           const res = await fetch(CONFIG.syncUrl, {
             method: 'POST',
             body: formData,
-            headers: CONFIG.apiKey ? { 'x-api-key': CONFIG.apiKey } : {}
+            headers: CONFIG.signature ? { 'x-signature': CONFIG.signature, 'x-expiration': CONFIG.expiration } : {}
           });
           const bodyText = await res.text();
           try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
@@ -2965,7 +2968,7 @@
         await Promise.race([
           new Promise((resolve, reject) => {
             const s = document.createElement('script');
-            s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+            s.src = '/js/jspdf.umd.min.js';
             s.onload = resolve;
             s.onerror = reject;
             document.head.appendChild(s);
@@ -2974,8 +2977,10 @@
         ]);
         window.jsPDF = window.jspdf.jsPDF;
       } catch (e) {
-        console.warn('jsPDF CDN failed, PDF generation will not work:', e);
+        const err = new Error('jsPDF failed to load — PDF generation unavailable: ' + e.message);
+        console.error(err.message);
         window.jsPDF = null;
+        throw err;
       }
     }
 
@@ -2986,8 +2991,9 @@
     async function generatePDF() {
       const { jsPDF } = window;
       if (!jsPDF || typeof jsPDF !== 'function') {
-        console.error('jsPDF not available');
-        return '';
+        const err = new Error('jsPDF not available — PDF generation failed');
+        console.error(err.message);
+        throw err;
       }
 
       try {
@@ -3684,7 +3690,8 @@
         };
 
         const headers = { 'Content-Type': 'application/json' };
-        if (CONFIG.apiKey) headers['x-api-key'] = CONFIG.apiKey;
+        if (CONFIG.signature) headers['x-signature'] = CONFIG.signature;
+        if (CONFIG.expiration) headers['x-expiration'] = CONFIG.expiration;
 
         const res = await fetch(CONFIG.webhookUrl, {
           method: 'POST',

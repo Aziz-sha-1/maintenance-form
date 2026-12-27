@@ -91,84 +91,34 @@ function queueItemFile(queueFile) {
   if (!name.endsWith('.json')) throw new Error('Invalid queue file');
   return path.join(QUEUE_DIR, name);
 }
+// ===== Signed link authentication (HMAC-SHA256) =====
+const SIGNING_SECRET = process.env.SIGNING_SECRET || '';
+
+function buildSignedMessage(taskIds, chatId, expiration) {
+  const ids = Array.isArray(taskIds) ? taskIds.join(',') : String(taskIds || '');
+  return `${ids}|${chatId || ''}|${expiration || ''}`;
+}
+
+function verifySignature(sig, expiration, taskIds, chatId) {
+  if (!SIGNING_SECRET || !sig || !expiration) return false;
+  try { if (Date.now() > parseInt(expiration, 10)) return false; } catch { return false; }
+  const expected = crypto.createHmac('sha256', SIGNING_SECRET).update(buildSignedMessage(taskIds, chatId, expiration)).digest('hex');
+  return sig === expected;
+}
+
+function verifySignedRequest(req) {
+  const sig = req.get('x-signature') || req.body?.sig || req.query?.sig || (req.fields && req.fields.sig);
+  const exp = req.get('x-expiration') || req.body?.exp || req.query?.exp || (req.fields && req.fields.exp);
+  const taskIds = req.body?.taskIds || req.query?.taskIds || (req.fields && req.fields.taskIds);
+  const chatId = req.body?.chatId || req.query?.chatId || (req.fields && req.fields.chatId);
+  if (!sig || !exp) return false;
+  return verifySignature(sig, exp, taskIds, chatId);
+}
+
 function requireApiKey(req, res, next) {
-  if (API_KEY && req.get('x-api-key') !== API_KEY) return jsonError(res, 401, 'Unauthorized');
-  next();
-}
-
-// ===== WhatsApp queue processor =====
-let whatsappSock = null;
-let whatsappInitError = null;
-const WHATSAPP_POLL_INTERVAL = 5000;
-
-async function initWhatsApp() {
-  try {
-    const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, makeCacheableSignalKeyStore } = require('@whiskeysockets/baileys');
-    const pino = require('pino');
-    const sessionDir = process.env.WHATSAPP_SESSION_DIR || path.join(process.env.USERPROFILE || '', '.openclaw', 'credentials', 'whatsapp', 'default');
-    fs.mkdirSync(sessionDir, { recursive: true });
-    const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
-    whatsappSock = makeWASocket({
-      auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, pino({ level: 'silent' })) },
-      logger: pino({ level: 'silent' }),
-      printQRInTerminal: false,
-      browser: ['Hermes Sender', 'Chrome', '1.0'],
-    });
-    whatsappSock.ev.on('creds.update', saveCreds);
-    whatsappSock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
-      if (qr) {
-        console.log('WHATSAPP_QR_CODE:', qr);
-        whatsappInitError = 'WhatsApp waiting for QR code scan — open WhatsApp and scan the code';
-      }
-      if (connection === 'open') {
-        console.log('WhatsApp connected');
-        whatsappInitError = null;
-      }
-      if (connection === 'close' && lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut) {
-        setTimeout(() => initWhatsApp().catch(console.error), 5000);
-      }
-    });
-  } catch (e) {
-    whatsappInitError = e.message;
-    console.error('WhatsApp init failed:', e.message);
-  }
-}
-
-async function processWhatsappQueue() {
-  if (!whatsappSock) return;
-  ensureDir(QUEUE_DIR);
-  for (const f of fs.readdirSync(QUEUE_DIR).filter(x => x.endsWith('.json'))) {
-    let item;
-    try { item = JSON.parse(fs.readFileSync(path.join(QUEUE_DIR, f), 'utf8')); } catch { continue; }
-    if (!['pending', 'failed'].includes(item.status || 'pending')) continue;
-    const filePath = path.join(QUEUE_DIR, f);
-    item.status = 'sending';
-    item.attempts = (item.attempts || 0) + 1;
-    atomicWrite(filePath, JSON.stringify(item));
-    try {
-      if (item.type === 'status_update' || (item.message && !item.filePath)) {
-        await whatsappSock.sendMessage(item.chatId, { text: item.message || '' });
-      } else if (item.type === 'pdf_report' || item.filePath) {
-        if (!fs.existsSync(item.filePath)) throw new Error(`missing PDF: ${item.filePath}`);
-        const pdfBuffer = fs.readFileSync(item.filePath);
-        await whatsappSock.sendMessage(item.chatId, {
-          document: pdfBuffer,
-          fileName: item.fileName || path.basename(item.filePath),
-          mimetype: 'application/pdf',
-          caption: item.caption || item.message || undefined
-        });
-      } else {
-        throw new Error(`unsupported queue item type: ${item.type || '<missing>'}`);
-      }
-      fs.unlinkSync(filePath);
-      if (item.type === 'pdf_report' && item.filePath && fs.existsSync(item.filePath)) fs.unlinkSync(item.filePath);
-    } catch (error) {
-      item.status = 'failed';
-      item.error = error.message;
-      atomicWrite(filePath, JSON.stringify(item));
-      console.error(`Failed to send ${f}: ${error.message}`);
-    }
-  }
+  if (API_KEY && req.get('x-api-key') === API_KEY) return next();
+  if (verifySignedRequest(req)) return next();
+  return jsonError(res, 401, 'Unauthorized');
 }
 
 // ---- Google Drive integration (Node.js, replaces upload_to_drive.py) ----
@@ -315,14 +265,9 @@ function createApp(dependencies = {}) {
       fs.renameSync(tempPath, filePath); // durable binary staging, never user-controlled directories
       const driveResult = await uploadFileToDrive(filePath, fileName, body.driveFolderPath || '');
       if (!driveResult.success) return res.status(502).json({ success: false, message: 'PDF staged but Drive upload failed', error: driveResult.error });
-      if (body.chatId) {
-        const id = `pdf_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`; const queueFile = `${id}.json`;
-        atomicWrite(path.join(QUEUE_DIR, queueFile), JSON.stringify({ queueFile, fileName, filePath, chatId: body.chatId, message: `Task completion report: ${driveResult.webViewLink}`, status: 'pending', type: 'pdf_report', timestamp: new Date().toISOString() }));
-      }
       res.json({ success: true, driveLink: driveResult.webViewLink, driveFileId: driveResult.fileId });
     } catch (e) { jsonError(res, 400, e.message); }
   });
-  app.post('/api/send-status', requireApiKey, (req, res) => { try { const b = req.body || {}; if (!b.chatId) throw new Error('Missing chatId'); const message = b.message || b.eventType; if (!message) throw new Error('Missing message or eventType'); const id = `status_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`; const queueFile = `${id}.json`; atomicWrite(path.join(QUEUE_DIR, queueFile), JSON.stringify({ queueFile, chatId: b.chatId, message, status: 'pending', type: 'status_update', timestamp: new Date().toISOString() })); res.json({ success: true, queued: true, queueFile }); } catch (e) { jsonError(res, 400, e.message); } });
   app.post('/api/translate', requireApiKey, async (req, res) => {
     try {
       const { text, targetLang = 'en', sourceLang = 'auto' } = req.body || {};
@@ -330,9 +275,12 @@ function createApp(dependencies = {}) {
       if (!process.env.GOOGLE_API_KEY) throw new Error('Google API key not configured on server');
       const langLabel = sourceLang === 'auto' ? 'the source language' : sourceLang;
       const prompt = `Translate the following text from ${langLabel} to ${targetLang}. Output ONLY the translated text, no explanations, no quotes, no markdown:\n\n${text.trim()}`;
-      const fetchResp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(process.env.GOOGLE_API_KEY)}`, {
+      const fetchResp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': process.env.GOOGLE_API_KEY
+        },
         body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
       });
       if (!fetchResp.ok) throw new Error(`Translation API error: ${fetchResp.status}`);
@@ -341,8 +289,6 @@ function createApp(dependencies = {}) {
       res.json({ success: true, translatedText: translated.trim() });
     } catch (e) { jsonError(res, 500, e.message); }
   });
-  app.get('/queue', requireApiKey, (req, res) => { ensureDir(QUEUE_DIR); const queue = []; for (const f of fs.readdirSync(QUEUE_DIR).filter(x => x.endsWith('.json'))) { try { const item = JSON.parse(fs.readFileSync(path.join(QUEUE_DIR, f), 'utf8')); if (item.status === 'pending' || item.status === 'sending' || item.status === 'failed') queue.push(item); } catch {} } res.json({ queue }); });
-  app.post('/queue/sent', requireApiKey, (req, res) => { try { const target = req.body?.queueFile || req.body?.fileName; const file = queueItemFile(target); if (!fs.existsSync(file)) return jsonError(res, 404, 'Queue item not found'); fs.unlinkSync(file); if (req.body.filePath && path.dirname(path.resolve(req.body.filePath)) === path.resolve(QUEUE_DIR)) try { fs.unlinkSync(req.body.filePath); } catch {} res.json({ success: true, queueFile: path.basename(file) }); } catch (e) { jsonError(res, 400, e.message); } });
   return app;
 }
 
@@ -351,8 +297,6 @@ if (require.main === module) {
   drive.initDrive().catch(console.error);
   const server = app.listen(PORT, () => {
     console.log(`Webhook server listening on ${PORT}`);
-    initWhatsApp().catch(console.error);
-    setInterval(processWhatsappQueue, WHATSAPP_POLL_INTERVAL);
   });
 }
-module.exports = { app, createApp, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName, initWhatsApp, processWhatsappQueue };
+module.exports = { app, createApp, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName };

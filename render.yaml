@@ -12,8 +12,6 @@ services:
         value: /opt/render/.hermes
       - key: GOOGLE_WORKSPACE_SCRIPTS
         value: .
-      - key: WHATSAPP_SESSION_DIR
-        value: /tmp/whatsapp-session
       - key: GOOGLE_API_KEY
         sync: false
       - key: GOOGLE_TOKEN_JSON
@@ -21,5 +19,7 @@ services:
       - key: GOOGLE_CLIENT_SECRET_JSON
         sync: false
       - key: WEBHOOK_API_KEY
+        sync: false
+      - key: SIGNING_SECRET
         sync: false
     healthCheckPath: /health
