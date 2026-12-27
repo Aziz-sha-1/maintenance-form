@@ -211,7 +211,7 @@ async function ensureDriveFolder(property, unit, date, taskIds) {
       link = created.webViewLink;
     }
 
-    const folderPath = `Maintenance Forms/${property}/Unit ${unit}/${date}/${tripName}`;
+    const folderPath = `${property}/Unit ${unit}/${date}/${tripName}`;
     return { success: true, folderId: tripId, folderPath, webViewLink: link };
   } catch (e) {
     return { success: false, error: e.message };
