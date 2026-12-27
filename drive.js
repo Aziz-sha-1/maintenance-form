@@ -14,6 +14,39 @@ const HERMES_HOME = process.env.HERMES_HOME || '/opt/render/.hermes';
 const TOKEN_PATH = path.join(HERMES_HOME, 'google_token.json');
 const CLIENT_SECRET_PATH = path.join(HERMES_HOME, 'google_client_secret.json');
 
+// ---- Drive error classification ----
+// Classifications map Drive/OAuth failures to HTTP status codes and safe
+// client-visible error types. Never include OAuth tokens, refresh tokens,
+// signing secrets, cookies, or full request bodies in error messages.
+const DRIVE_ERROR_CLASSIFICATION = {
+  MISSING_OAUTH_CREDENTIALS: 'missing_oauth_credentials',
+  OAUTH_REFRESH_FAILURE: 'oauth_refresh_failure',
+  DRIVE_API_FAILURE: 'drive_api_failure',
+};
+
+class DriveError extends Error {
+  constructor(message, statusCode, classification) {
+    super(message);
+    this.name = 'DriveError';
+    this.statusCode = statusCode;
+    this.classification = classification;
+    Error.captureStackTrace(this, DriveError);
+  }
+}
+
+function sanitizeDriveError(raw) {
+  // Return a safe, client-visible message without leaking secrets.
+  const msg = String(raw || '');
+  return msg.replace(/[A-Za-z0-9\-_]{20,}/g, '[REDACTED]');
+}
+
+function extractDriveErrorInfo(e) {
+  if (e instanceof DriveError) {
+    return { message: e.message, statusCode: e.statusCode, classification: e.classification };
+  }
+  return { message: sanitizeDriveError(e.message), statusCode: 502, classification: DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE };
+}
+
 let accessToken = null;
 let refreshToken = null;
 let clientId = null;
@@ -34,7 +67,7 @@ function readCredentials() {
     tokenExpiry = t.expiry_date || 0;
     return true;
   } catch (e) {
-    initError = e.message;
+    initError = 'Failed to read OAuth credentials';
     return false;
   }
 }
@@ -60,23 +93,40 @@ async function ensureAccessToken() {
   if (accessToken && tokenExpiry > now + 60000) return accessToken;
 
   if (!refreshToken || !clientId || !clientSecret) {
-    throw new Error('No refresh token available — Google OAuth credentials not configured');
+    throw new DriveError(
+      'Google OAuth credentials not configured — missing refresh token, client ID, or client secret',
+      502,
+      DRIVE_ERROR_CLASSIFICATION.MISSING_OAUTH_CREDENTIALS
+    );
   }
 
   const postData = `client_id=${encodeURIComponent(clientId)}&client_secret=${encodeURIComponent(clientSecret)}&refresh_token=${encodeURIComponent(refreshToken)}&grant_type=refresh_token`;
-  const res = await request({
-    hostname: 'oauth2.googleapis.com',
-    port: 443,
-    path: '/token',
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'Content-Length': Buffer.byteLength(postData),
-    },
-  }, postData);
+  let res;
+  try {
+    res = await request({
+      hostname: 'oauth2.googleapis.com',
+      port: 443,
+      path: '/token',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': Buffer.byteLength(postData),
+      },
+    }, postData);
+  } catch (e) {
+    throw new DriveError(
+      'OAuth token refresh failed — unable to reach Google token endpoint',
+      502,
+      DRIVE_ERROR_CLASSIFICATION.OAUTH_REFRESH_FAILURE
+    );
+  }
 
   if (res.statusCode !== 200) {
-    throw new Error(`Token refresh failed: ${res.statusCode} ${res.body}`);
+    throw new DriveError(
+      `OAuth token refresh failed: HTTP ${res.statusCode}`,
+      502,
+      DRIVE_ERROR_CLASSIFICATION.OAUTH_REFRESH_FAILURE
+    );
   }
 
   const tokens = JSON.parse(res.body);
@@ -114,14 +164,31 @@ function driveRequest(method, pathUrl, body, contentType, queryParams) {
         let data = '';
         res.on('data', chunk => { data += chunk; });
         res.on('end', () => {
-          resolve({ statusCode: res.statusCode, headers: res.headers, body: data });
+          if (res.statusCode === 200) {
+            resolve({ statusCode: res.statusCode, headers: res.headers, body: data });
+          } else if (res.statusCode === 401 || res.statusCode === 403 || res.statusCode === 404) {
+            reject(new DriveError(
+              `Drive API request failed: HTTP ${res.statusCode}`,
+              502,
+              DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE
+            ));
+          } else {
+            reject(new DriveError(
+              `Drive API request failed: HTTP ${res.statusCode}`,
+              502,
+              DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE
+            ));
+          }
         });
       });
       req.on('error', reject);
       req.setTimeout(60000, () => { req.destroy(new Error('Drive API timeout')); });
       if (body) req.write(body);
       req.end();
-    } catch (e) { reject(e); }
+    } catch (e) {
+      if (e instanceof DriveError) reject(e);
+      else reject(new DriveError(sanitizeDriveError(e.message), 502, DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE));
+    }
   });
 }
 
@@ -214,7 +281,7 @@ async function ensureDriveFolder(property, unit, date, taskIds) {
     const folderPath = `${property}/Unit ${unit}/${date}/${tripName}`;
     return { success: true, folderId: tripId, folderPath, webViewLink: link };
   } catch (e) {
-    return { success: false, error: e.message };
+    return { success: false, ...extractDriveErrorInfo(e) };
   }
 }
 
@@ -282,7 +349,7 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
       }).catch(reject);
     });
   } catch (e) {
-    return { success: false, error: e.message };
+    return { success: false, ...extractDriveErrorInfo(e) };
   }
 }
 
@@ -306,7 +373,7 @@ async function deleteDriveFile(id) {
     if (res.statusCode === 204 || res.statusCode === 200) return { success: true };
     return { success: false, error: `Delete failed: ${res.statusCode} ${res.body}` };
   } catch (e) {
-    return { success: false, error: e.message };
+    return { success: false, ...extractDriveErrorInfo(e) };
   }
 }
 
@@ -340,7 +407,7 @@ async function downloadDriveMedia(id, outputPath) {
       req.end();
     });
   } catch (e) {
-    return { success: false, error: e.message };
+    return { success: false, ...extractDriveErrorInfo(e) };
   }
 }
 
@@ -381,7 +448,7 @@ async function readSharedState(folderPath) {
     const state = JSON.parse(res.body);
     return { success: true, state, fileId: file.id, modifiedTime: file.modifiedTime };
   } catch (e) {
-    return { success: false, error: e.message };
+    return { success: false, ...extractDriveErrorInfo(e) };
   }
 }
 
@@ -471,7 +538,7 @@ async function writeSharedState(folderPath, state, expectedModifiedTime) {
     }
     return { success: true };
   } catch (e) {
-    return { success: false, error: e.message };
+    return { success: false, ...extractDriveErrorInfo(e) };
   }
 }
 
@@ -485,4 +552,7 @@ module.exports = {
   downloadDriveMedia,
   readSharedState,
   writeSharedState,
+  DriveError,
+  DRIVE_ERROR_CLASSIFICATION,
+  extractDriveErrorInfo,
 };

@@ -5,6 +5,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const drive = require('./drive');
+const { DriveError, DRIVE_ERROR_CLASSIFICATION } = drive;
 
 const PORT = Number(process.env.PORT || 3001);
 const MAX_FILE_SIZE = Number(process.env.MAX_FILE_SIZE || 50 * 1024 * 1024);
@@ -13,10 +14,17 @@ const MAX_JSON = process.env.MAX_JSON || '25mb';
 const ROOT = __dirname;
 const TEMP_DIR = path.join(ROOT, 'temp_uploads');
 const QUEUE_DIR = path.join(ROOT, 'pdf_queue');
-const ALLOWED_ORIGINS = new Set((process.env.ALLOWED_ORIGINS || 'http://localhost:3001,http://127.0.0.1:3001,https://fragrance-purchase-yearling.ngrok-free.dev').split(',').map(s => s.trim()).filter(Boolean));
+const ALLOWED_ORIGINS = new Set((process.env.ALLOWED_ORIGINS || 'http://localhost:3001,http://127.0.0.1:3001,http://localhost:3002,https://fragrance-purchase-yearling.ngrok-free.dev').split(',').map(s => s.trim()).filter(Boolean));
 const API_KEY = process.env.WEBHOOK_API_KEY || '';
-const SIGNING_SECRET = process.env.SIGNING_SECRET || '';
 const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY || '';
+
+function getSigningSecret() {
+  const secret = process.env.SIGNING_SECRET;
+  if (!secret || secret.trim() === '') {
+    throw new Error('SIGNING_SECRET is not configured');
+  }
+  return secret;
+}
 
 // ---- Session configuration ----
 const SESSION_COOKIE_NAME = 'mf_session';
@@ -51,20 +59,30 @@ function canonicalJson(value) {
     return 'null';
   }
   if (Array.isArray(value)) {
+    for (const item of value) {
+      if (item === undefined || typeof item === 'function' || typeof item === 'symbol' || typeof item === 'bigint') {
+        throw new TypeError('Unsupported value in canonical JSON');
+      }
+    }
     return '[' + value.map(canonicalJson).join(',') + ']';
   }
   if (typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new TypeError('Only plain objects are supported');
+    }
     const keys = Object.keys(value).sort();
     return '{' + keys.map(key =>
       JSON.stringify(key) + ':' + canonicalJson(value[key])
     ).join(',') + '}';
   }
-  if (typeof value === 'number' && !isFinite(value)) {
-    throw new TypeError('Unsupported value in canonical JSON');
+  if (typeof value === 'string' || typeof value === 'boolean') {
+    return JSON.stringify(value);
   }
-  if (typeof value === 'string' ||
-      typeof value === 'number' ||
-      typeof value === 'boolean') {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new TypeError('Non-finite number in canonical JSON');
+    }
     return JSON.stringify(value);
   }
   throw new TypeError('Unsupported value in canonical JSON');
@@ -129,6 +147,31 @@ function descriptiveMediaName(metadata, originalFilename, mimetype, sequence) {
 }
 
 function jsonError(res, status, error) { return res.status(status).json({ success: false, error }); }
+
+// ---- Drive error classification for endpoints ----
+// Classifies Drive/OAuth failures and returns 502 (never 401) with the
+// classification included so clients can distinguish Drive API failures
+// from auth/session failures. Never leaks tokens, secrets, or cookies.
+function classifyDriveError(err) {
+  if (err instanceof DriveError) {
+    return {
+      status: err.statusCode || 502,
+      classification: err.classification,
+      message: err.message,
+    };
+  }
+  // Non-DriveError thrown by a Drive function: treat as Drive API failure
+  return {
+    status: 502,
+    classification: DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE,
+    message: sanitizeDriveMessage(String(err.message || err)),
+  };
+}
+
+function sanitizeDriveMessage(msg) {
+  // Redact long hex/base64 strings that could be tokens or secrets
+  return String(msg).replace(/[A-Za-z0-9\-_]{20,}/g, '[REDACTED]');
+}
 
 function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); }
 
@@ -204,11 +247,10 @@ function buildSignedTokenPayload(claims) {
 
 function signToken(headerB64, payloadB64) {
   const signingInput = `${headerB64}.${payloadB64}`;
-  return crypto.createHmac('sha256', SIGNING_SECRET).update(signingInput).digest('base64url');
+  return crypto.createHmac('sha256', getSigningSecret()).update(signingInput).digest('base64url');
 }
 
 function generateSignedToken(claims) {
-  if (!SIGNING_SECRET) throw new Error('SIGNING_SECRET not configured');
   const header = canonicalJson({ alg: 'HS256', typ: 'JWT' });
   const payload = buildSignedTokenPayload(claims);
   const headerB64 = base64urlEncode(header);
@@ -218,12 +260,18 @@ function generateSignedToken(claims) {
 }
 
 function verifySignedToken(token) {
-  if (!SIGNING_SECRET || !token || typeof token !== 'string') return null;
+  if (!token || typeof token !== 'string') return null;
+  let secret;
+  try {
+    secret = getSigningSecret();
+  } catch {
+    return null; // missing/empty secret: fail safely, never HMAC with empty string
+  }
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [headerB64, payloadB64, sigB64] = parts;
   const signingInput = `${headerB64}.${payloadB64}`;
-  const expectedSig = signToken(headerB64, payloadB64);
+  const expectedSig = crypto.createHmac('sha256', secret).update(signingInput).digest('base64url');
   if (!timingSafeEqual(sigB64, expectedSig)) return null;
 
   let header, payload;
@@ -327,42 +375,53 @@ function requireSession(req, res, next) {
 }
 
 // ---- Task-scoped authorization ----
+// Session taskId/propertyId/techId are the authorization source.
+// Missing, empty, malformed, or mismatched identifiers are always rejected.
+// Never treat missing identifiers as permission to proceed.
 function requireTaskAccess(req, res, next) {
   if (!req.session) return jsonError(res, 401, 'No session');
-  const body = req.body || {};
-  const query = req.query || {};
 
-  // Collect task IDs from body (array preferred) or single taskId or query
+  const body = req.body || {};
+
+  // Collect task IDs from body (array preferred) or single taskId
   let taskIds = [];
   if (Array.isArray(body.taskIds)) {
     taskIds = body.taskIds.map(String);
   } else if (body.taskId) {
     taskIds = [String(body.taskId)];
-  } else if (query.taskId) {
-    taskIds = [String(query.taskId)];
   }
 
-  // When task IDs are present, validate them strictly:
-  // - Reject empty arrays
-  // - Reject malformed IDs (must be 7-8 digits)
-  // - Reject any ID that does not equal the session's task ID
-  if (taskIds.length > 0) {
-    for (const tid of taskIds) {
-      if (!/^\d{7,8}$/.test(tid)) {
-        return jsonError(res, 400, 'Malformed task ID');
-      }
-      if (tid !== String(req.session.taskId)) {
-        return jsonError(res, 403, 'Task access denied: session is scoped to a different task');
-      }
-    }
-  } else if (Array.isArray(body.taskIds) && body.taskIds.length === 0) {
+  // Reject missing or empty taskIds
+  if (!taskIds || taskIds.length === 0) {
     return jsonError(res, 400, 'Missing required task IDs');
   }
 
-  // Validate property ID when provided in the body
-  if (body.propertyId && String(body.propertyId) !== String(req.session.propertyId)) {
+  // Validate each task ID: must be well-formed and match the session task
+  for (const tid of taskIds) {
+    if (typeof tid !== 'string' || !/^\d{7,8}$/.test(tid)) {
+      return jsonError(res, 400, 'Malformed task ID');
+    }
+    if (tid !== String(req.session.taskId)) {
+      return jsonError(res, 403, 'Task access denied: session is scoped to a different task');
+    }
+  }
+
+  // Validate property ID against session when provided
+  if (body.propertyId !== undefined && String(body.propertyId) !== String(req.session.propertyId)) {
     return jsonError(res, 403, 'Property access denied: session is scoped to a different property');
   }
+
+  // Validate tech ID against session when provided
+  if (body.techId !== undefined && String(body.techId) !== String(req.session.techId)) {
+    return jsonError(res, 403, 'Tech access denied: session is scoped to a different technician');
+  }
+
+  // Authorized task record for downstream handlers
+  req.authorizedTask = {
+    taskId: String(req.session.taskId),
+    propertyId: String(req.session.propertyId),
+    techId: String(req.session.techId)
+  };
 
   next();
 }
@@ -374,8 +433,28 @@ function requireCsrf(req, res, next) {
   const cookies = parseCookies(req);
   const cookieToken = cookies[CSRF_COOKIE_NAME];
   const headerToken = req.get('x-csrf-token');
-  if (!cookieToken || !headerToken || cookieToken !== headerToken) {
+  if (!cookieToken || !headerToken) {
+    return jsonError(res, 403, 'CSRF token missing');
+  }
+  // Use timing-safe comparison to prevent timing attacks.
+  // Buffers of different lengths can never be equal; avoid timingSafeEqual throwing.
+  const cookieBuf = Buffer.from(cookieToken, 'utf8');
+  const headerBuf = Buffer.from(headerToken, 'utf8');
+  if (cookieBuf.length !== headerBuf.length || !crypto.timingSafeEqual(cookieBuf, headerBuf)) {
     return jsonError(res, 403, 'CSRF token mismatch');
+  }
+  next();
+}
+
+// ---- Origin validation for state-changing requests ----
+// Origin must match process.env.APP_ORIGIN or an entry in ALLOWED_ORIGINS.
+// Missing or wrong Origin is rejected with 403.
+function requireOrigin(req, res, next) {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  const origin = req.get('origin');
+  const allowed = process.env.APP_ORIGIN ? new Set([process.env.APP_ORIGIN]) : ALLOWED_ORIGINS;
+  if (!origin || !allowed.has(origin)) {
+    return jsonError(res, 403, 'Origin not allowed');
   }
   next();
 }
@@ -387,9 +466,11 @@ function buildSignedMessage(taskIds, chatId, expiration) {
 }
 
 function verifySignature(sig, expiration, taskIds, chatId) {
-  if (!SIGNING_SECRET || !sig || !expiration) return false;
+  let secret;
+  try { secret = getSigningSecret(); } catch { return false; }
+  if (!sig || !expiration) return false;
   try { if (nowMs() > parseInt(expiration, 10)) return false; } catch { return false; }
-  const expected = crypto.createHmac('sha256', SIGNING_SECRET).update(buildSignedMessage(taskIds, chatId, expiration)).digest('hex');
+  const expected = crypto.createHmac('sha256', secret).update(buildSignedMessage(taskIds, chatId, expiration)).digest('hex');
   return sig === expected;
 }
 
@@ -527,7 +608,7 @@ function createApp(dependencies = {}) {
   });
 
   // Logout
-  app.post('/api/auth/logout', requireSession, requireCsrf, (req, res) => {
+  app.post('/api/auth/logout', requireOrigin, requireSession, requireCsrf, (req, res) => {
     if (req.session) destroySession(req.session.sessionId);
     res.clearCookie(SESSION_COOKIE_NAME, { path: '/', secure: true, sameSite: 'strict' });
     res.clearCookie(CSRF_COOKIE_NAME, { path: '/', secure: true, sameSite: 'strict' });
@@ -535,7 +616,7 @@ function createApp(dependencies = {}) {
   });
 
   // Protected endpoints — session required
-  app.post('/api/ensure-folder', requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
+  app.post('/api/ensure-folder', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     try {
       const body = req.body || {};
       const taskIds = Array.isArray(body.taskIds) ? body.taskIds : [];
@@ -561,11 +642,18 @@ function createApp(dependencies = {}) {
       const property = safeSegment(String(body.property ?? ''), 'property');
       const unit = safeSegment(String(body.unit ?? ''), 'unit');
       const date = safeDate(body.date);
-      res.json(await ensureDriveFolder(property, unit, date, taskIds));
-    } catch (e) { jsonError(res, 400, e.message); }
+      const result = await ensureDriveFolder(property, unit, date, taskIds);
+      if (!result.success) {
+        return res.status(502).json({ success: false, error: result.error, classification: result.classification });
+      }
+      res.json(result);
+    } catch (e) {
+      const classified = classifyDriveError(e);
+      return res.status(classified.status).json({ success: false, error: classified.message, classification: classified.classification });
+    }
   });
 
-  app.post('/api/sync-media', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+  app.post('/api/sync-media', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     let parsed;
     try {
       parsed = await parseMultipart(req);
@@ -591,44 +679,66 @@ function createApp(dependencies = {}) {
       const result = await (dependencies.batchUploadToDrive || batchUploadToDrive)(infos, folderPath);
       if (!result.success) {
         cleanup(parsed.files);
-        return res.status(502).json({ success: false, error: result.error || 'Drive batch upload failed', files: Array.isArray(result.results) ? result.results : [], results: Array.isArray(result.results) ? result.results : [], partial: Boolean(result.results?.some(item => item.success)) });
+        const classified = classifyDriveError(new Error(result.error));
+        return res.status(502).json({ success: false, error: classified.message, classification: classified.classification, files: Array.isArray(result.results) ? result.results : [], results: Array.isArray(result.results) ? result.results : [], partial: Boolean(result.results?.some(item => item.success)) });
       }
       cleanup(parsed.files);
       const filesResult = Array.isArray(result.results) ? result.results.map(item => ({ ...item, driveFileId: item.fileId || item.driveFileId || null, driveUrl: item.webViewLink || item.driveUrl || null })) : [];
       const files = filesResult;
       const success = files.length === infos.length && files.every(f => f.success && f.driveFileId && f.driveUrl);
       res.status(success ? 200 : 502).json({ success, files: filesResult, results: filesResult, partial: files.some(f => !f.success) });
-    } catch (e) { cleanup(parsed?.files); jsonError(res, e.message.includes('Invalid') || e.message.includes('required') ? 400 : 502, e.message); }
+    } catch (e) { cleanup(parsed?.files); const classified = classifyDriveError(e); return res.status(classified.status).json({ success: false, error: classified.message, classification: classified.classification }); }
   });
 
-  app.post('/api/delete-media', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
-    try { res.json(await deleteDriveFile(safeDriveId(req.body?.driveFileId))); } catch (e) { jsonError(res, 400, e.message); }
+  app.post('/api/delete-media', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
+    try {
+      const result = await deleteDriveFile(safeDriveId(req.body?.driveFileId));
+      if (!result.success) {
+        const classified = classifyDriveError(new Error(result.error));
+        return res.status(502).json({ success: false, error: classified.message, classification: classified.classification });
+      }
+      res.json(result);
+    } catch (e) {
+      const classified = classifyDriveError(e);
+      return res.status(classified.status).json({ success: false, error: classified.message, classification: classified.classification });
+    }
   });
 
-  app.post('/api/media/download', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+  app.post('/api/media/download', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     let tempPath;
     try {
       const id = safeDriveId(req.body?.driveFileId);
       ensureDir(TEMP_DIR);
       tempPath = path.join(TEMP_DIR, `drive-${crypto.randomUUID()}.media`);
       const result = await downloadDriveMedia(id, tempPath);
-      if (!result.success || !fs.existsSync(tempPath)) return jsonError(res, 502, result.error || 'Drive media download failed');
+      if (!result.success || !fs.existsSync(tempPath)) {
+        const classified = classifyDriveError(new Error(result.error || 'Drive media download failed'));
+        return res.status(classified.status).json({ success: false, error: classified.message, classification: classified.classification });
+      }
       res.set('Cache-Control', 'private, no-store');
       res.type(safeFileName(req.body?.fileName || 'restored-image.jpg').split('.').pop());
       res.sendFile(tempPath, error => { try { fs.unlinkSync(tempPath); } catch {} if (error && !res.headersSent) jsonError(res, 502, 'Could not serve restored media'); });
-    } catch (e) { if (tempPath) try { fs.unlinkSync(tempPath); } catch {} jsonError(res, 400, e.message); }
+    } catch (e) { if (tempPath) try { fs.unlinkSync(tempPath); } catch {} const classified = classifyDriveError(e); return res.status(classified.status).json({ success: false, error: classified.message, classification: classified.classification }); }
   });
 
-  app.post('/api/form-state/read', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+  app.post('/api/form-state/read', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     try {
       const folderPath = safeFolderPath(req.body?.folderPath);
       const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
       if (!valid) throw new Error('Invalid folder path');
-      res.json(await readSharedState(folderPath));
-    } catch (e) { jsonError(res, 400, e.message); }
+      const result = await readSharedState(folderPath);
+      if (!result.success) {
+        const classified = classifyDriveError(new Error(result.error));
+        return res.status(502).json({ success: false, error: classified.message, classification: classified.classification });
+      }
+      res.json(result);
+    } catch (e) {
+      const classified = classifyDriveError(e);
+      return res.status(classified.status).json({ success: false, error: classified.message, classification: classified.classification });
+    }
   });
 
-  app.post('/api/form-state/write', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+  app.post('/api/form-state/write', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     try {
       const folderPath = safeFolderPath(req.body?.folderPath);
       const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
@@ -637,11 +747,18 @@ function createApp(dependencies = {}) {
       if (!state || typeof state !== 'object' || !state.savedAt || !state.taskStates || JSON.stringify(state).length > 2 * 1024 * 1024) throw new Error('Invalid shared state');
       const result = await writeSharedState(folderPath, state, req.body?.expectedModifiedTime);
       if (result.conflict) return res.status(409).json(result);
-      res.status(result.success ? 200 : 502).json(result);
-    } catch (e) { jsonError(res, 400, e.message); }
+      if (!result.success) {
+        const classified = classifyDriveError(new Error(result.error));
+        return res.status(502).json({ success: false, error: classified.message, classification: classified.classification });
+      }
+      res.status(200).json(result);
+    } catch (e) {
+      const classified = classifyDriveError(e);
+      return res.status(classified.status).json({ success: false, error: classified.message, classification: classified.classification });
+    }
   });
 
-  app.post('/api/send-pdf', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+  app.post('/api/send-pdf', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     try {
       const body = req.body || {};
       const fileName = safeFileName(body.fileName);
@@ -659,12 +776,18 @@ function createApp(dependencies = {}) {
       fs.writeFileSync(tempPath, buffer, { mode: 0o600 });
       fs.renameSync(tempPath, filePath);
       const driveResult = await uploadFileToDrive(filePath, fileName, body.driveFolderPath || '');
-      if (!driveResult.success) return res.status(502).json({ success: false, message: 'PDF staged but Drive upload failed', error: driveResult.error });
+      if (!driveResult.success) {
+        const classified = classifyDriveError(new Error(driveResult.error));
+        return res.status(502).json({ success: false, message: 'PDF staged but Drive upload failed', error: classified.message, classification: classified.classification });
+      }
       res.json({ success: true, driveLink: driveResult.webViewLink, driveFileId: driveResult.fileId });
-    } catch (e) { jsonError(res, 400, e.message); }
+    } catch (e) {
+      const classified = classifyDriveError(e);
+      return res.status(classified.status).json({ success: false, error: classified.message, classification: classified.classification });
+    }
   });
 
-  app.post('/api/send-status', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+  app.post('/api/send-status', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     try {
       const body = req.body || {};
       const taskId = body.taskId || body.payload?.taskId;
@@ -676,7 +799,7 @@ function createApp(dependencies = {}) {
     } catch (e) { jsonError(res, 400, e.message); }
   });
 
-  app.post('/api/translate', requireSession, requireCsrf, async (req, res) => {
+  app.post('/api/translate', requireOrigin, requireSession, requireCsrf, async (req, res) => {
     try {
       const { text, targetLang = 'en', sourceLang = 'auto' } = req.body || {};
       if (!text || typeof text !== 'string' || text.trim().length === 0) throw new Error('Missing text');
@@ -719,4 +842,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app, createApp, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName, generateSignedToken, verifySignedToken };
+module.exports = { app, createApp, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName, canonicalJson, generateSignedToken, verifySignedToken };
