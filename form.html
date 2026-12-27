@@ -701,6 +701,16 @@
 
     // ===== Backend call helper (iframe postMessage — avoids CORS, no OAuth) =====
     async function callBackend(action, params) {
+      // Try google.script.run first (works inside HtmlService sandbox, no CORS)
+      if (typeof google !== 'undefined' && google.script && google.script.run) {
+        return await new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler(reject)
+            .callAction(action, params || {});
+        });
+      }
+      // Fall back to iframe postMessage (works from GitHub Pages, no CORS)
       return new Promise((resolve, reject) => {
         const iframe = document.createElement('iframe');
         iframe.style.display = 'none';
@@ -709,7 +719,6 @@
         document.body.appendChild(iframe);
 
         const messageHandler = (event) => {
-          // Accept messages from our Apps Script origin
           try {
             const origin = new URL(event.origin || '*').origin;
             const expected = new URL(CONFIG.apiUrl).origin;
