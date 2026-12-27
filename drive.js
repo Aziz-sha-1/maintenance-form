@@ -396,14 +396,77 @@ async function writeSharedState(folderPath, state, expectedModifiedTime) {
     }
 
     const content = JSON.stringify(state, null, 2);
+    const boundary = '----StateBoundary' + Date.now();
+    const metadata = JSON.stringify({
+      name: 'shared-state.json',
+      ...(folderId ? { parents: [folderId] } : {}),
+    });
+    const parts = [
+      `--${boundary}`,
+      'Content-Type: application/json; charset=UTF-8',
+      '',
+      metadata,
+      `--${boundary}`,
+      'Content-Type: application/json',
+      '',
+      content,
+    ];
+    const body = Buffer.concat([
+      Buffer.from(parts.join('\r\n') + '\r\n'),
+      Buffer.from(`\r\n--${boundary}--`),
+    ]);
+
     if (existing) {
-      const res = await driveRequest('PATCH', `files/${existing.id}`, content, 'application/json');
+      const res = await new Promise((resolve, reject) => {
+        const token = ensureAccessToken().then(t => {
+          const options = {
+            hostname: 'www.googleapis.com',
+            port: 443,
+            path: `/upload/drive/v3/files/${existing.id}?uploadType=multipart`,
+            method: 'PATCH',
+            headers: {
+              'Authorization': `Bearer ${t}`,
+              'Content-Type': `multipart/related; boundary=${boundary}`,
+              'Content-Length': body.length,
+            },
+          };
+          const req = https.request(options, res => {
+            let data = '';
+            res.on('data', chunk => { data += chunk; });
+            res.on('end', () => resolve({ statusCode: res.statusCode, body: data }));
+          });
+          req.on('error', reject);
+          req.setTimeout(60000, () => { req.destroy(new Error('Update timeout')); });
+          req.write(body);
+          req.end();
+        }).catch(reject);
+      });
       if (res.statusCode !== 200) return { success: false, error: `Update failed: ${res.statusCode} ${res.body}` };
     } else {
-      const res = await driveRequest('POST', 'files', JSON.stringify({
-        name: 'shared-state.json',
-        parents: [folderId],
-      }), 'application/json', { fields: 'id' });
+      const res = await new Promise((resolve, reject) => {
+        const token = ensureAccessToken().then(t => {
+          const options = {
+            hostname: 'www.googleapis.com',
+            port: 443,
+            path: '/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime',
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${t}`,
+              'Content-Type': `multipart/related; boundary=${boundary}`,
+              'Content-Length': body.length,
+            },
+          };
+          const req = https.request(options, res => {
+            let data = '';
+            res.on('data', chunk => { data += chunk; });
+            res.on('end', () => resolve({ statusCode: res.statusCode, body: data }));
+          });
+          req.on('error', reject);
+          req.setTimeout(60000, () => { req.destroy(new Error('Create timeout')); });
+          req.write(body);
+          req.end();
+        }).catch(reject);
+      });
       if (res.statusCode !== 200) return { success: false, error: `Create failed: ${res.statusCode} ${res.body}` };
     }
     return { success: true };
