@@ -149,7 +149,7 @@ function verifyToken(token) {
   const now = nowMs();
   if (!Number.isFinite(exp) || now > exp) return { valid: false, error: 'Token expired' };
   if (!Number.isFinite(iat) || iat > now) return { valid: false, error: 'Token not yet valid' };
-  if (exp - iat > 15 * 60 * 1000) return { valid: false, error: 'Token lifetime too long' };
+  if (exp - iat > 24 * 60 * 60 * 1000) return { valid: false, error: 'Token lifetime too long' };
 
   if (!payload.taskId || !/^\d{7,8}$/.test(String(payload.taskId))) return { valid: false, error: 'Invalid task ID' };
   if (!payload.techId || typeof payload.techId !== 'string') return { valid: false, error: 'Invalid technician ID' };
