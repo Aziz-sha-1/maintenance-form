@@ -17,8 +17,7 @@
   "dependencies": {
     "express": "^5.3.0",
     "busboy": "^1.6.0",
-    "pino": "^10.4.0",
-    "googleapis": "^144.0.0"
+    "pino": "^10.4.0"
   },
   "directories": {
     "test": "test"

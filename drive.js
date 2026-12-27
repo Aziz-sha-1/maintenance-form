@@ -1,37 +1,178 @@
-// Google Drive integration using googleapis (Node.js) — replaces upload_to_drive.py
-// OAuth credentials are provided via Render environment variables:
+// Google Drive integration using raw Google Drive REST API (Node.js built-in https)
+// Replaces upload_to_drive.py and googleapis dependency.
+// OAuth credentials via Render environment variables:
 //   GOOGLE_TOKEN_JSON       — base64-encoded google_token.json
 //   GOOGLE_CLIENT_SECRET_JSON — base64-encoded google_client_secret.json
-// These are decoded to $HERMES_HOME/google_token.json and google_client_secret.json
-// at container start (see render.yaml startCommand).
+// Decoded to $HERMES_HOME/google_token.json and google_client_secret.json at container start.
+const https = require('node:https');
+const http = require('node:http');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { google } = require('googleapis');
 
 const HERMES_HOME = process.env.HERMES_HOME || '/opt/render/.hermes';
 const TOKEN_PATH = path.join(HERMES_HOME, 'google_token.json');
 const CLIENT_SECRET_PATH = path.join(HERMES_HOME, 'google_client_secret.json');
 
-let drive = null;
+let accessToken = null;
+let refreshToken = null;
+let clientId = null;
+let clientSecret = null;
+let tokenExpiry = 0;
 let initError = null;
+
+function readCredentials() {
+  try {
+    const clientSecretRaw = fs.readFileSync(CLIENT_SECRET_PATH, 'utf8');
+    const tokenRaw = fs.readFileSync(TOKEN_PATH, 'utf8');
+    const cs = JSON.parse(clientSecretRaw);
+    const t = JSON.parse(tokenRaw);
+    clientId = cs.installed?.client_id || cs.web?.client_id;
+    clientSecret = cs.installed?.client_secret || cs.web?.client_secret;
+    refreshToken = t.refresh_token;
+    accessToken = t.access_token;
+    tokenExpiry = t.expiry_date || 0;
+    return true;
+  } catch (e) {
+    initError = e.message;
+    return false;
+  }
+}
+
+function request(options, body) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(options, res => {
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => {
+        resolve({ statusCode: res.statusCode, headers: res.headers, body: data });
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(30000, () => { req.destroy(new Error('Request timeout')); });
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+async function ensureAccessToken() {
+  const now = Date.now();
+  if (accessToken && tokenExpiry > now + 60000) return accessToken;
+
+  if (!refreshToken || !clientId || !clientSecret) {
+    throw new Error('No refresh token available — Google OAuth credentials not configured');
+  }
+
+  const postData = `client_id=${encodeURIComponent(clientId)}&client_secret=${encodeURIComponent(clientSecret)}&refresh_token=${encodeURIComponent(refreshToken)}&grant_type=refresh_token`;
+  const res = await request({
+    hostname: 'oauth2.googleapis.com',
+    port: 443,
+    path: '/token',
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Content-Length': Buffer.byteLength(postData),
+    },
+  }, postData);
+
+  if (res.statusCode !== 200) {
+    throw new Error(`Token refresh failed: ${res.statusCode} ${res.body}`);
+  }
+
+  const tokens = JSON.parse(res.body);
+  accessToken = tokens.access_token;
+  if (tokens.expires_in) tokenExpiry = Date.now() + tokens.expires_in * 1000;
+  // Persist updated token
+  try {
+    const t = JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8'));
+    t.access_token = accessToken;
+    if (tokens.expires_in) t.expiry_date = tokenExpiry;
+    fs.writeFileSync(TOKEN_PATH, JSON.stringify(t, null, 2), 'utf8');
+  } catch {}
+  return accessToken;
+}
+
+function driveRequest(method, pathUrl, body, contentType, queryParams) {
+  return new Promise(async (resolve, reject) => {
+    try {
+      const token = await ensureAccessToken();
+      const qs = queryParams ? '?' + new URLSearchParams(queryParams).toString() : '';
+      const options = {
+        hostname: 'www.googleapis.com',
+        port: 443,
+        path: `/drive/v3/${pathUrl}${qs}`,
+        method,
+        headers: {
+          'Authorization': `Bearer ${token}`,
+        },
+      };
+      if (body) {
+        options.headers['Content-Type'] = contentType || 'application/json';
+        options.headers['Content-Length'] = Buffer.byteLength(body);
+      }
+      const req = https.request(options, res => {
+        let data = '';
+        res.on('data', chunk => { data += chunk; });
+        res.on('end', () => {
+          resolve({ statusCode: res.statusCode, headers: res.headers, body: data });
+        });
+      });
+      req.on('error', reject);
+      req.setTimeout(60000, () => { req.destroy(new Error('Drive API timeout')); });
+      if (body) req.write(body);
+      req.end();
+    } catch (e) { reject(e); }
+  });
+}
+
+async function findFolderByName(parentId, name) {
+  const res = await driveRequest('GET', 'files', null, null, {
+    q: `mimeType='application/vnd.google-apps.folder' and name='${name}' and '${parentId}' in parents and trashed=false`,
+    fields: 'files(id, name)',
+    spaces: 'drive',
+  });
+  if (res.statusCode !== 200) throw new Error(`Folder search failed: ${res.statusCode} ${res.body}`);
+  const files = JSON.parse(res.body).files || [];
+  return files[0] || null;
+}
+
+async function createFolder(parentId, name) {
+  const body = JSON.stringify({
+    name,
+    mimeType: 'application/vnd.google-apps.folder',
+    ...(parentId ? { parents: [parentId] } : {}),
+  });
+  const res = await driveRequest('POST', 'files', body, 'application/json', { fields: 'id, name, webViewLink' });
+  if (res.statusCode !== 200) throw new Error(`Folder creation failed: ${res.statusCode} ${res.body}`);
+  return JSON.parse(res.body);
+}
+
+async function getRootFolderId() {
+  const res = await driveRequest('GET', 'files', null, null, {
+    q: "mimeType='application/vnd.google-apps.folder' and name='Maintenance Forms' and 'root' in parents and trashed=false",
+    fields: 'files(id)',
+    spaces: 'drive',
+  });
+  if (res.statusCode !== 200) {
+    // If search fails, just use root
+    return 'root';
+  }
+  const files = JSON.parse(res.body).files || [];
+  if (files[0]) return files[0].id;
+  const created = await createFolder(null, 'Maintenance Forms');
+  return created.id;
+}
 
 async function initDrive() {
   try {
     await fsp.mkdir(HERMES_HOME, { recursive: true });
-    const clientSecretRaw = fs.readFileSync(CLIENT_SECRET_PATH, 'utf8');
-    const tokenRaw = fs.readFileSync(TOKEN_PATH, 'utf8');
-    const clientSecret = JSON.parse(clientSecretRaw);
-    const token = JSON.parse(tokenRaw);
-
-    const clientId = clientSecret.installed?.client_id || clientSecret.web?.client_id;
-    const clientSecretValue = clientSecret.installed?.client_secret || clientSecret.web?.client_secret;
-    const redirectUri = clientSecret.installed?.redirect_uris?.[0] || clientSecret.web?.redirect_uris?.[0] || 'urn:ietf:wg:oauth:2.0:oob';
-
-    const oauth2Client = new google.auth.OAuth2(clientId, clientSecretValue, redirectUri);
-    oauth2Client.setCredentials(token);
-
-    drive = google.drive({ version: 'v3', auth: oauth2Client });
+    if (!readCredentials()) {
+      initError = initError || 'Failed to read credentials';
+      console.error('Google Drive init failed:', initError);
+      return;
+    }
+    // Verify credentials work by refreshing token
+    await ensureAccessToken();
     console.log('Google Drive client initialized');
   } catch (e) {
     initError = e.message;
@@ -39,53 +180,12 @@ async function initDrive() {
   }
 }
 
-function getDrive() {
-  if (!drive) throw new Error(initError || 'Google Drive not initialized');
-  return drive;
+function isDriveReady() {
+  return !initError && !!accessToken;
 }
 
-// ---- Folder helpers ----
+// ---- Folder operations ----
 
-async function findFolderByName(parentId, name) {
-  const res = await getDrive().files.list({
-    q: `mimeType='application/vnd.google-apps.folder' and name='${name}' and '${parentId}' in parents and trashed=false`,
-    fields: 'files(id, name)',
-    spaces: 'drive',
-  });
-  return res.data.files[0] || null;
-}
-
-async function createFolder(parentId, name) {
-  const res = await getDrive().files.create({
-    requestBody: {
-      name,
-      mimeType: 'application/vnd.google-apps.folder',
-      parents: parentId ? [parentId] : undefined,
-    },
-    fields: 'id, name, webViewLink',
-  });
-  return res.data;
-}
-
-async function getRootFolderId() {
-  // Use "My Drive" root
-  const res = await getDrive().files.list({
-    q: "mimeType='application/vnd.google-apps.folder' and name='Maintenance Forms' and 'root' in parents and trashed=false",
-    fields: 'files(id)',
-    spaces: 'drive',
-  });
-  if (res.data.files[0]) return res.data.files[0].id;
-  const created = await createFolder(null, 'Maintenance Forms');
-  return created.id;
-}
-
-// Sanitize a segment for use as a Drive folder name (already validated by caller)
-function folderName(segment) {
-  return segment.trim();
-}
-
-// ensureDriveFolder: creates {root}/Maintenance Forms/{property}/Unit {unit}/{date}/{taskId}-Trip{N}
-// Returns { success, folderId, folderPath, webViewLink }
 async function ensureDriveFolder(property, unit, date, taskIds) {
   try {
     const rootId = await getRootFolderId();
@@ -122,28 +222,71 @@ async function ensureDriveFolder(property, unit, date, taskIds) {
 
 async function uploadFileToDrive(filePath, fileName, folderPath) {
   try {
-    // folderPath is like "Maintenance Forms/Property/Unit 101/2026-12/11234567-Trip1"
     const folderId = await resolveFolderPath(folderPath);
-    const fileSize = (await fsp.stat(filePath)).size;
-    const res = await getDrive().files.create({
-      requestBody: {
-        name: fileName,
-        parents: folderId ? [folderId] : undefined,
-      },
-      media: {
-        mimeType: 'application/octet-stream',
-        body: fs.createReadStream(filePath),
-      },
-      fields: 'id, name, webViewLink',
+    const stat = await fsp.stat(filePath);
+    const fileSize = stat.size;
+
+    // Multipart upload
+    const boundary = '----MaintenanceFormBoundary' + Date.now();
+    const metadata = JSON.stringify({
+      name: fileName,
+      ...(folderId ? { parents: [folderId] } : {}),
     });
-    return { success: true, fileId: res.data.id, webViewLink: res.data.webViewLink };
+
+    const parts = [
+      `--${boundary}`,
+      'Content-Type: application/json; charset=UTF-8',
+      '',
+      metadata,
+      `--${boundary}`,
+      'Content-Type: application/octet-stream',
+      '',
+    ];
+    const header = Buffer.from(parts.join('\r\n') + '\r\n');
+    const footer = Buffer.from(`\r\n--${boundary}--`);
+
+    const totalLength = header.length + fileSize + footer.length;
+
+    return new Promise((resolve, reject) => {
+      const token = ensureAccessToken().then(token => {
+        const options = {
+          hostname: 'www.googleapis.com',
+          port: 443,
+          path: '/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink',
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`,
+            'Content-Length': totalLength,
+          },
+        };
+        const req = https.request(options, res => {
+          let data = '';
+          res.on('data', chunk => { data += chunk; });
+          res.on('end', () => {
+            if (res.statusCode === 200) {
+              const info = JSON.parse(data);
+              resolve({ success: true, fileId: info.id, webViewLink: info.webViewLink });
+            } else {
+              resolve({ success: false, error: `Upload failed: ${res.statusCode} ${data}` });
+            }
+          });
+        });
+        req.on('error', reject);
+        req.setTimeout(120000, () => { req.destroy(new Error('Upload timeout')); });
+        req.write(header);
+        const fileStream = fs.createReadStream(filePath);
+        fileStream.pipe(req, { end: false });
+        fileStream.on('end', () => { req.end(footer); });
+        fileStream.on('error', reject);
+      }).catch(reject);
+    });
   } catch (e) {
     return { success: false, error: e.message };
   }
 }
 
 async function batchUploadToDrive(files, folderPath) {
-  // files: [{ filePath, fileName, metadata }]
   const results = [];
   for (const file of files) {
     const result = await uploadFileToDrive(file.filePath, file.fileName, folderPath);
@@ -159,8 +302,9 @@ async function batchUploadToDrive(files, folderPath) {
 
 async function deleteDriveFile(id) {
   try {
-    await getDrive().files.delete({ fileId: id });
-    return { success: true };
+    const res = await driveRequest('DELETE', `files/${id}`);
+    if (res.statusCode === 204 || res.statusCode === 200) return { success: true };
+    return { success: false, error: `Delete failed: ${res.statusCode} ${res.body}` };
   } catch (e) {
     return { success: false, error: e.message };
   }
@@ -168,15 +312,33 @@ async function deleteDriveFile(id) {
 
 async function downloadDriveMedia(id, outputPath) {
   try {
-    const res = await getDrive().files.get({ fileId: id, alt: 'media' }, { responseType: 'stream' });
-    await fsp.mkdir(path.dirname(outputPath), { recursive: true });
-    const dest = fs.createWriteStream(outputPath);
-    res.data.pipe(dest);
-    await new Promise((resolve, reject) => {
-      dest.on('finish', resolve);
-      dest.on('error', reject);
+    const token = await ensureAccessToken();
+    return new Promise((resolve, reject) => {
+      const options = {
+        hostname: 'www.googleapis.com',
+        port: 443,
+        path: `/drive/v3/files/${id}?alt=media`,
+        method: 'GET',
+        headers: { 'Authorization': `Bearer ${token}` },
+      };
+      const req = https.request(options, res => {
+        if (res.statusCode !== 200) {
+          let data = '';
+          res.on('data', chunk => { data += chunk; });
+          res.on('end', () => resolve({ success: false, error: `Download failed: ${res.statusCode} ${data}` }));
+          return;
+        }
+        fsp.mkdir(path.dirname(outputPath), { recursive: true }).then(() => {
+          const dest = fs.createWriteStream(outputPath);
+          res.pipe(dest);
+          dest.on('finish', () => resolve({ success: true }));
+          dest.on('error', reject);
+        }).catch(reject);
+      });
+      req.on('error', reject);
+      req.setTimeout(120000, () => { req.destroy(new Error('Download timeout')); });
+      req.end();
     });
-    return { success: true };
   } catch (e) {
     return { success: false, error: e.message };
   }
@@ -184,22 +346,9 @@ async function downloadDriveMedia(id, outputPath) {
 
 // ---- Shared state ----
 
-async function findStateFile(folderPath) {
-  const folderId = await resolveFolderPath(folderPath);
-  if (!folderId) return null;
-  const res = await getDrive().files.list({
-    q: `name='shared-state.json' and '${folderId}' in parents and trashed=false`,
-    fields: 'files(id, name, modifiedTime)',
-    spaces: 'drive',
-  });
-  return res.data.files[0] || null;
-}
-
 async function resolveFolderPath(folderPath) {
-  // folderPath like "Maintenance Forms/Property/Unit 101/2026-12/11234567-Trip1"
   const segs = folderPath.split('/').filter(Boolean);
   if (!segs.length) return null;
-  // Skip "Maintenance Forms" — handled by getRootFolderId
   let parentId = await getRootFolderId();
   for (const seg of segs) {
     if (seg === 'Maintenance Forms') continue;
@@ -210,12 +359,26 @@ async function resolveFolderPath(folderPath) {
   return parentId;
 }
 
+async function findStateFile(folderPath) {
+  const folderId = await resolveFolderPath(folderPath);
+  if (!folderId) return null;
+  const res = await driveRequest('GET', 'files', null, null, {
+    q: `name='shared-state.json' and '${folderId}' in parents and trashed=false`,
+    fields: 'files(id, name, modifiedTime)',
+    spaces: 'drive',
+  });
+  if (res.statusCode !== 200) return null;
+  const files = JSON.parse(res.body).files || [];
+  return files[0] || null;
+}
+
 async function readSharedState(folderPath) {
   try {
     const file = await findStateFile(folderPath);
     if (!file) return { success: false, error: 'shared state not found', notFound: true };
-    const res = await getDrive().files.get({ fileId: file.id, alt: 'media' });
-    const state = JSON.parse(res.data.toString('utf8'));
+    const res = await driveRequest('GET', `files/${file.id}`, null, null, { alt: 'media' });
+    if (res.statusCode !== 200) return { success: false, error: `Read failed: ${res.statusCode} ${res.body}` };
+    const state = JSON.parse(res.body);
     return { success: true, state, fileId: file.id, modifiedTime: file.modifiedTime };
   } catch (e) {
     return { success: false, error: e.message };
@@ -232,18 +395,16 @@ async function writeSharedState(folderPath, state, expectedModifiedTime) {
       return { conflict: true, error: 'shared state was modified by another client' };
     }
 
-    const content = Buffer.from(JSON.stringify(state, null, 2), 'utf8');
+    const content = JSON.stringify(state, null, 2);
     if (existing) {
-      await getDrive().files.update({
-        fileId: existing.id,
-        media: { mimeType: 'application/json', body: content },
-      });
+      const res = await driveRequest('PATCH', `files/${existing.id}`, content, 'application/json');
+      if (res.statusCode !== 200) return { success: false, error: `Update failed: ${res.statusCode} ${res.body}` };
     } else {
-      await getDrive().files.create({
-        requestBody: { name: 'shared-state.json', parents: [folderId] },
-        media: { mimeType: 'application/json', body: content },
-        fields: 'id',
-      });
+      const res = await driveRequest('POST', 'files', JSON.stringify({
+        name: 'shared-state.json',
+        parents: [folderId],
+      }), 'application/json', { fields: 'id' });
+      if (res.statusCode !== 200) return { success: false, error: `Create failed: ${res.statusCode} ${res.body}` };
     }
     return { success: true };
   } catch (e) {
@@ -253,7 +414,7 @@ async function writeSharedState(folderPath, state, expectedModifiedTime) {
 
 module.exports = {
   initDrive,
-  getDrive,
+  isDriveReady,
   ensureDriveFolder,
   uploadFileToDrive,
   batchUploadToDrive,
