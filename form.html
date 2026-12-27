@@ -1450,11 +1450,6 @@
           updateSyncIndicator('failed', 'Drive conflict — local copy kept; reload to restore');
           return;
         }
-        if (!res.ok) {
-          const bodyText = await res.text().catch(() => '');
-          throw new Error(`Drive save returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
-        }
-        const result = await res.json();
         if (!result.success) throw new Error(result.error || 'Drive rejected the save');
         sharedStateModifiedTime = result.modifiedTime || sharedStateModifiedTime;
         sharedStateSavedAt = Date.parse(savedAt);
