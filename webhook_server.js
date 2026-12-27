@@ -191,12 +191,7 @@ function readSharedState(folderPath) {
   return drive.readSharedState(folderPath);
 }
 function writeSharedState(folderPath, state, expectedModifiedTime) {
-  const stateFile = path.join(TEMP_DIR, `state-${crypto.randomUUID()}.json`);
-  return fsp.writeFile(stateFile, JSON.stringify(state), 'utf8').then(() =>
-    drive.writeSharedState(folderPath, state, expectedModifiedTime).finally(() => {
-      try { fsp.unlink(stateFile); } catch {}
-    })
-  );
+  return drive.writeSharedState(folderPath, state, expectedModifiedTime);
 }
 function parseMultipart(req) {
   return new Promise((resolve, reject) => {
