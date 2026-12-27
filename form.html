@@ -710,6 +710,13 @@
             .callAction(action, params || {});
         });
       }
+      // GitHub Pages: no google object, iframe postMessage can't cross Google's sandbox.
+      // Fail fast instead of waiting 15s for a timeout that will never resolve.
+      const isGitHubPages = window.location.hostname.includes('github.io');
+      if (isGitHubPages) {
+        console.warn('[Backend] Skipping cross-origin call:', action);
+        throw new Error('Drive sync unavailable — open via Apps Script URL for full Drive sync');
+      }
       // Fall back to iframe postMessage (works from GitHub Pages, no CORS)
       return new Promise((resolve, reject) => {
         const iframe = document.createElement('iframe');
@@ -1117,7 +1124,7 @@
               });
             }).catch(err => {
               console.warn('Drive folder initialization failed:', err);
-              updateSyncIndicator('failed', 'Drive folder setup failed');
+              updateSyncIndicator('failed', 'Drive sync unavailable — local only');
             });
           }
         } else {
