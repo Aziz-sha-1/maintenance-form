@@ -2,12 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Task Completion Form</title>
   <style>
     * { box-sizing: border-box; }
-    html { height: 100%; width: 100%; -webkit-tap-highlight-color: transparent; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 100vw; margin: 0; padding: 8px; background: #f5f5f5; min-height: 100vh; overflow-x: hidden; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 640px; margin: 0 auto; padding: 16px; background: #f5f5f5; }
     .card { background: white; border-radius: 12px; padding: 20px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
     .card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
     .card-title { font-size: 18px; font-weight: 600; color: #1a1a2e; }
@@ -192,31 +191,6 @@
     .media-preview-next { right: 12px; }
     .media-preview-nav:disabled { opacity: 0.4; cursor: default; }
     .media-preview-counter { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.65); color: white; padding: 4px 10px; border-radius: 20px; font-size: 13px; z-index: 10; pointer-events: none; }
-
-    /* Mobile-specific: eliminate white space and zoomed-out look inside iframe */
-    @media (max-width: 768px) {
-      html { height: 100%; width: 100%; overflow: hidden; }
-      body { max-width: 100vw; margin: 0; padding: 4px; min-height: 100vh; height: 100vh; overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch; }
-      .card { padding: 14px; margin-bottom: 12px; border-radius: 8px; }
-      .field { margin-bottom: 12px; }
-      .field label { font-size: 12px; margin-bottom: 4px; }
-      .field select, .field textarea, .field input[type="text"] { padding: 8px 10px; font-size: 16px; } /* 16px prevents iOS zoom on focus */
-      .card-title { font-size: 16px; }
-      .btn { padding: 10px 16px; font-size: 14px; min-height: 44px; }
-      .camera-modal { padding: 8px; }
-      .camera-preview { width: 100%; height: auto; aspect-ratio: 4/3; }
-      /* Prevent double-tap zoom on buttons and inputs */
-      button, input, select, textarea { touch-action: manipulation; }
-      /* Remove any lingering max-width constraints */
-      .container, .main-wrapper, .form-wrapper { max-width: 100% !important; width: 100% !important; padding: 0 !important; margin: 0 !important; }
-    }
-
-    /* Extra small phones */
-    @media (max-width: 480px) {
-      body { padding: 4px; }
-      .card { padding: 12px; }
-      .field select, .field textarea, .field input[type="text"] { font-size: 16px; }
-    }
   </style>
 </head>
 <body>
@@ -380,32 +354,24 @@
 
   <script>
     // ===== CONFIG & STATE =====
-    // Row 2 hardcoded: Lee Road Apartments, Unit 101, John Smith, Task 11234567
-    const BASE_URL = 'https://script.google.com/macros/s/AKfycbxFJ_bv3NG6dGBaFhgRa9UxphygaSkTkLBuROwYUS7ix-ojRCQRWyfvpIAxbv05Orm1/exec';
+    const params = new URLSearchParams(window.location.search);
     const CONFIG = {
-      techName: 'John Smith',
-      propertyName: 'Lee Road Apartments',
-      address: '1051 Lee Road, Orlando, FL 32810',
-      unitNumber: '101',
-      chatId: '',
-      taskIds: ['11234567'],
-      taskTitles: ['HVAC AC Repair'],
-      taskTrades: ['HVAC'],
-      importantNotes: '',
-      accessInfo: '',
-      apiKey: '',
-      ngrokAuth: '',
-      apiUrl: BASE_URL,
-      webhookUrl: BASE_URL + '?action=sendPdf',
-      statusUrl: BASE_URL + '?action=sendStatus',
-      syncUrl: BASE_URL + '?action=syncMedia',
-      folderUrl: BASE_URL + '?action=ensureFolder',
-      deleteUrl: BASE_URL + '?action=deleteMedia',
-      mediaDownloadUrl: BASE_URL + '?action=mediaDownload',
-      translateUrl: BASE_URL + '?action=translate',
-      formStateReadUrl: BASE_URL + '?action=form-state-read',
-      formStateWriteUrl: BASE_URL + '?action=form-state-write',
-      serverTimeUrl: BASE_URL + '?action=server-time',
+      techName: params.get('tech') || '',
+      propertyName: params.get('property') || '',
+      address: params.get('address') || '',
+      unitNumber: params.get('unit') || '',
+      chatId: params.get('chatId') || '',
+      taskIds: params.get('taskIds') ? params.get('taskIds').split(',') : [],
+      taskTitles: params.get('titles') ? decodeURIComponent(params.get('titles')).split('|') : [],
+      taskTrades: params.get('trades') ? decodeURIComponent(params.get('trades')).split('|') : [],
+      importantNotes: params.get('importantNotes') || '',
+      accessInfo: params.get('accessInfo') || '',
+      webhookUrl: '/api/send-pdf',
+      statusUrl: '/api/send-status',
+      syncUrl: '/api/sync-media',
+      folderUrl: '/api/ensure-folder',
+      deleteUrl: '/api/delete-media',
+      mediaDownloadUrl: '/api/media/download',
       maxBatchSize: 5,
       batchDelay: 30000,
       thumbMaxSize: 200,
@@ -440,9 +406,6 @@
     };
     let uploadQueue = [];
     let isSyncing = false;
-    let submissionId = null;        // Unique submission id for this report (idempotency)
-    const STATE_VERSION = 2;        // Saved-state schema version; bump when state shape changes
-    let saveStatus = 'idle';        // 'idle' | 'saving-locally' | 'saved-locally' | 'submission-pending' | 'submitted'
     let serverTimeOffset = 0;
     let serverTimeZone = null;
     let driveFolderPath = null;
@@ -699,78 +662,19 @@
     // General text cache: "${sourceLang}|${targetLang}|${text}" -> translated text
     const generalTranslationCache = new Map();
 
-    // ===== Backend call helper (iframe postMessage — avoids CORS, no OAuth) =====
-    async function callBackend(action, params) {
-      // Try google.script.run first (works inside HtmlService sandbox, no CORS)
-      if (typeof google !== 'undefined' && google.script && google.script.run) {
-        return await new Promise((resolve, reject) => {
-          google.script.run
-            .withSuccessHandler(resolve)
-            .withFailureHandler(reject)
-            .callAction(action, params || {});
-        });
-      }
-      // GitHub Pages: no google object, iframe postMessage can't cross Google's sandbox.
-      // Fail fast instead of waiting 15s for a timeout that will never resolve.
-      const isGitHubPages = window.location.hostname.includes('github.io');
-      if (isGitHubPages) {
-        console.warn('[Backend] Skipping cross-origin call:', action);
-        throw new Error('Drive sync unavailable — open via Apps Script URL for full Drive sync');
-      }
-      // Fall back to iframe postMessage (works from GitHub Pages, no CORS)
-      return new Promise((resolve, reject) => {
-        const iframe = document.createElement('iframe');
-        iframe.style.display = 'none';
-        iframe.style.width = '0';
-        iframe.style.height = '0';
-        document.body.appendChild(iframe);
-
-        const messageHandler = (event) => {
-          try {
-            const origin = new URL(event.origin || '*').origin;
-            const expected = new URL(CONFIG.apiUrl).origin;
-            if (origin !== expected) return;
-          } catch { /* allow if origin parsing fails */ }
-          window.removeEventListener('message', messageHandler);
-          if (document.body.contains(iframe)) document.body.removeChild(iframe);
-          resolve(event.data);
-        };
-
-        window.addEventListener('message', messageHandler);
-
-        const qs = new URLSearchParams({ action: action, iframePost: 'true' });
-        if (params) {
-          for (const [k, v] of Object.entries(params)) {
-            qs.append(k, String(v));
-          }
-        }
-        iframe.src = CONFIG.apiUrl + '?' + qs.toString();
-
-        setTimeout(() => {
-          window.removeEventListener('message', messageHandler);
-          if (document.body.contains(iframe)) document.body.removeChild(iframe);
-          reject(new Error('Backend timeout'));
-        }, 15000);
-      });
-    }
-
-    function fileToBase64(file) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result.split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-    }
-
     async function translateTextViaAPI(text, targetLang = 'es', sourceLang = 'en') {
       if (!text || typeof text !== 'string' || text.trim().length === 0) return text;
       const cacheKey = `${sourceLang}|${targetLang}|${text}`;
       if (generalTranslationCache.has(cacheKey)) return generalTranslationCache.get(cacheKey);
       try {
-        const data = await callBackend('translate', { text, targetLang, sourceLang });
-        if (data.success && data.translatedText) {
-          const translated = data.translatedText;
+        const resp = await fetch(CONFIG.webhookUrl.replace(/\/+$/, '') + '/api/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, targetLang, sourceLang })
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          const translated = data.success && data.translatedText ? data.translatedText : text;
           generalTranslationCache.set(cacheKey, translated);
           return translated;
         }
@@ -830,7 +734,6 @@
 
     // Flush pending debounced save on page unload
     window.addEventListener('beforeunload', flushSaveState);
-    window.addEventListener('pagehide', flushSaveState);
 
     // Diagnostic panel
     let diagnosticCount = 0;
@@ -846,38 +749,7 @@
       const time = new Date().toLocaleTimeString();
       const errMsg = error?.message || error?.toString() || 'Unknown error';
       const stack = error?.stack ? '\n' + error.stack.split('\n').slice(0, 3).join('\n') : '';
-      const titleEl = document.createElement('strong');
-      titleEl.textContent = `[${time}] ${operation}`;
-      entry.appendChild(titleEl);
-      entry.appendChild(document.createElement('br'));
-      const msgEl = document.createElement('span');
-      msgEl.style.color = '#b91c1c';
-      msgEl.textContent = errMsg;
-      entry.appendChild(msgEl);
-      if (stack) {
-        entry.appendChild(document.createElement('br'));
-        const stackEl = document.createElement('span');
-        stackEl.style.color = '#6b7280';
-        stackEl.style.fontSize = '10px';
-        stackEl.textContent = stack;
-        entry.appendChild(stackEl);
-      }
-      if (details.request) {
-        entry.appendChild(document.createElement('br'));
-        const reqEl = document.createElement('span');
-        reqEl.style.color = '#374151';
-        reqEl.style.fontSize = '10px';
-        reqEl.textContent = 'Request: ' + JSON.stringify(details.request).slice(0, 200);
-        entry.appendChild(reqEl);
-      }
-      if (details.response) {
-        entry.appendChild(document.createElement('br'));
-        const resEl = document.createElement('span');
-        resEl.style.color = '#374151';
-        resEl.style.fontSize = '10px';
-        resEl.textContent = 'Response: ' + JSON.stringify(details.response).slice(0, 200);
-        entry.appendChild(resEl);
-      }
+      entry.innerHTML = `<strong>[${time}] ${operation}</strong><br><span style="color:#b91c1c">${errMsg}</span>${stack ? '<br><span style="color:#6b7280;font-size:10px">' + stack.replace(/\n/g, '<br>') + '</span>' : ''}${details.request ? '<br><span style="color:#374151;font-size:10px">Request: ' + JSON.stringify(details.request).slice(0, 200) + '</span>' : ''}${details.response ? '<br><span style="color:#374151;font-size:10px">Response: ' + JSON.stringify(details.response).slice(0, 200) + '</span>' : ''}`;
       if (log) log.insertBefore(entry, log.firstChild);
       console.error(`[DIAG] ${operation}:`, error, details);
     }
@@ -908,9 +780,10 @@
     // session. Never put the server API key in URL parameters or public markup.
     function getProtectedRequestOptions(options = {}) {
       const opts = { ...options, credentials: 'include' };
-      // Always include x-api-key if configured
-      if (CONFIG.apiKey) {
-        opts.headers = { ...opts.headers, 'x-api-key': CONFIG.apiKey };
+      // Add ngrok Basic Auth header when on ngrok domain
+      if (location.hostname.includes('ngrok')) {
+        const auth = btoa('test:T5jMRCi0BnbM3CaDtRnR0xVP');
+        opts.headers = { ...opts.headers, 'Authorization': 'Basic ' + auth };
       }
       return opts;
     }
@@ -1013,43 +886,6 @@
       });
     }
 
-    // ===== LOAD SHEET DATA ====
-    async function loadSheetData() {
-      // Fetch initial form data from Google Sheets via Apps Script API.
-      // Silently falls back to hardcoded CONFIG if Sheets isn't authorized yet.
-      try {
-        const result = await callBackend('form-state-read', { rowNumber: 2 });
-        if (!result.success || !result.data) return;
-
-        const d = result.data;
-        CONFIG.techName = d.tech || CONFIG.techName;
-        CONFIG.propertyName = d.property || CONFIG.propertyName;
-        CONFIG.address = d.address || CONFIG.address;
-        CONFIG.unitNumber = d.unit || CONFIG.unitNumber;
-        CONFIG.chatId = d.chatId || CONFIG.chatId;
-
-        if (d.taskIds) CONFIG.taskIds = d.taskIds.split(',').map(s => s.trim()).filter(Boolean);
-        if (d.titles) CONFIG.taskTitles = d.titles.split('|').map(s => s.trim()).filter(Boolean);
-        if (d.trades) CONFIG.taskTrades = d.trades.split('|').map(s => s.trim()).filter(Boolean);
-
-        if (d.tasks && d.tasks.length) {
-          CONFIG.taskIds = d.tasks.map(t => t.id);
-          CONFIG.taskTitles = d.tasks.map(t => t.title);
-          CONFIG.taskTrades = d.tasks.map(t => t.trade);
-        }
-
-        // Additional sheet columns
-        if (d.importantNotes !== undefined) CONFIG.importantNotes = d.importantNotes;
-        if (d.accessInfo !== undefined) CONFIG.accessInfo = d.accessInfo;
-        if (d.issueDescriptions !== undefined) CONFIG.issueDescriptions = d.issueDescriptions.split('|').map(s => s.trim()).filter(Boolean);
-        if (d.technicianInstructions !== undefined) CONFIG.technicianInstructions = d.technicianInstructions.split('|').map(s => s.trim()).filter(Boolean);
-
-        console.log('[Sheet Load] Loaded row 2:', CONFIG.techName, CONFIG.propertyName, CONFIG.unitNumber, '| chatId:', CONFIG.chatId);
-      } catch (e) {
-        console.warn('[Sheet Load] Using hardcoded CONFIG:', e.message);
-      }
-    }
-
     // ===== INIT =====
     function showLoadingError(err) {
       const el = document.getElementById('loadingProgress');
@@ -1078,8 +914,6 @@
       try {
         showProgress('Step 1: Opening database...');
         await openDB();
-        // Kick off PDF library load in parallel — do not block init on it
-        loadJsPDF();
         showProgress('Step 2: Loading saved state...');
         let hadSavedState = false;
         try {
@@ -1091,12 +925,7 @@
           console.warn('Could not load saved state, starting fresh:', e.message);
           hadSavedState = false;
         }
-        // Ensure a submission id exists for this report (idempotency). Restore
-        // the saved one if present, otherwise generate a fresh one. A new id is
-        // only generated here and on form reset — never on retry.
-        if (!submissionId) submissionId = crypto.randomUUID();
         showProgress('Step 3: Populating fields...');
-        await loadSheetData();
         populateStaticFields();
         showProgress('Step 3a: IS_OFFLINE=', String(IS_OFFLINE), 'backendAvailable=', String(typeof backendAvailable !== 'undefined' ? backendAvailable : 'n/a'));
 
@@ -1124,7 +953,7 @@
               });
             }).catch(err => {
               console.warn('Drive folder initialization failed:', err);
-              updateSyncIndicator('failed', 'Drive sync unavailable — local only');
+              updateSyncIndicator('failed', 'Drive folder setup failed');
             });
           }
         } else {
@@ -1141,20 +970,19 @@
         renderUnitPhotoPreview();
         renderAccessLog();
         renderGlobalSupplyRuns();
-        showProgress('Step 7: PDF library ready (loaded in parallel)...');
-        if (typeof window.jspdf === 'undefined') {
-          console.warn('jsPDF not yet loaded — PDF generation will be delayed until it finishes');
-        }
+        showProgress('Step 7: Loading PDF library...');
+        await loadJsPDF();
         showProgress('Step 8: Setup complete, hiding loading screen...');
 
+        window.addEventListener('beforeunload', async () => {
+          await flushSave();
+          if (!IS_OFFLINE) flushUploadQueue();
+        });
         document.addEventListener('visibilitychange', () => {
           if (!document.hidden && !IS_OFFLINE) flushUploadQueue();
         });
         window.addEventListener('offline', () => setConnectivity(true));
-        // Auto-save on any form change (debounced inside scheduleSaveState).
-        // Covers all text fields, selections, photos, timers — no Save button needed.
-        document.addEventListener('input', () => scheduleSaveState(), { passive: true });
-        document.addEventListener('change', () => scheduleSaveState(), { passive: true });
+        window.addEventListener('online', () => setConnectivity(false));
         checkSubmitReady();
         showProgress('Step 9: Done. Showing form.');
       } catch (err) {
@@ -1170,26 +998,11 @@
     function updateSyncIndicator(state, text) {
       const el = document.getElementById('syncIndicator');
       const textEl = document.getElementById('syncText');
-      if (!el || !textEl) return;
-      // Map logical states to badge classes and display text. Never show
-      // 'Synced' / 'Submitted successfully' unless the server confirmed.
-      const cfg = {
-        'idle': { cls: '', text: 'Ready' },
-        'saving-locally': { cls: 'syncing', text: 'Saving locally…' },
-        'saved-locally': { cls: 'synced', text: 'Saved locally' },
-        'syncing': { cls: 'syncing', text: 'Syncing…' },
-        'synced': { cls: 'synced', text: 'Synced' },
-        'sync-failed': { cls: 'failed', text: 'Sync failed — retrying' },
-        'offline': { cls: 'failed', text: 'Offline — queued' },
-        'submission-pending': { cls: 'syncing', text: 'Submission pending…' },
-        'submitted': { cls: 'synced', text: 'Submitted successfully' },
-        'failed': { cls: 'failed', text: 'Sync failed — retrying' }
-      }[state] || { cls: '', text: text || 'Ready' };
-      el.className = 'sync-indicator ' + (cfg.cls || '');
-      textEl.textContent = cfg.text;
-      // Persist the last-known good state so a page refresh shows the
-      // current status instead of resetting to 'Ready'.
-      try { localStorage.setItem('SYNC_STATE', JSON.stringify({ state, text: cfg.text, ts: Date.now() })); } catch (e) {}
+      el.className = 'sync-indicator';
+      if (state === 'syncing') el.classList.add('syncing');
+      else if (state === 'synced') el.classList.add('synced');
+      else if (state === 'offline') { el.style.background = '#f3f4f6'; el.style.color = '#6b7280'; }
+      textEl.textContent = text;
     }
 
     // Periodic background sync
@@ -1208,22 +1021,7 @@
       document.getElementById('address').value = fullAddress || '';
     }
 
-    // ===== INDEXEDDB (with localStorage fallback) ====
-    async function checkStorageQuota() {
-      if (!navigator.storage || !navigator.storage.estimate) return null;
-      try {
-        const estimate = await navigator.storage.estimate();
-        return {
-          usage: estimate.usage || 0,
-          quota: estimate.quota || 0,
-          usagePercent: estimate.quota ? Math.round((estimate.usage / estimate.quota) * 100) : 0,
-        };
-      } catch (e) {
-        console.warn('Storage quota check failed:', e.message);
-        return null;
-      }
-    }
-
+    // ===== INDEXEDDB (with localStorage fallback) =====
     function openDB() {
       return new Promise((resolve) => {
         if (IS_OFFLINE) {
@@ -1249,16 +1047,15 @@
     let sharedStateWriteRetries = 0;
     const MAX_SHARED_STATE_WRITE_RETRIES = 3;
 
-    let lastStateData = null;
     async function saveState() {
       const savedAt = new Date(now()).toISOString();
       const state = {
         savedAt,
-        version: STATE_VERSION,
-        submissionId,
         unitNumber: CONFIG.unitNumber,
         unitPhoto: unitPhoto ? { dataUrl: unitPhoto.dataUrl, thumbDataUrl: unitPhoto.thumbDataUrl, driveFileId: unitPhoto.driveFileId, driveUrl: unitPhoto.driveUrl, syncStatus: unitPhoto.syncStatus, tempId: unitPhoto.tempId, fileName: unitPhoto.file?.name || unitPhoto.fileName, type: unitPhoto.file?.type || unitPhoto.type } : null,
+        // New trip-based access log
         tripAccess: (typeof tripAccess !== 'undefined' ? tripAccess : []).map(t => ({ ...t })),
+        // Back-compat fields for tests/legacy state
         tenantAccess: (typeof tenantAccess !== 'undefined' ? tenantAccess : null),
         accessTime: (typeof accessTime !== 'undefined' ? accessTime : null),
         taskStates: {},
@@ -1283,22 +1080,9 @@
         };
       });
       const data = JSON.stringify(state);
-      // Skip save if state hasn't changed since last write
-      if (data === lastStateData) {
-        queueSharedStateSave();
-        return;
-      }
-      lastStateData = data;
-      saveStatus = 'saving-locally';
-      updateSyncIndicator('saving-locally', 'Saving locally…');
-      // Serialize pending saves so IndexedDB transactions don't collide. Fire-and-forget — do not block the UI.
+      // Serialize pending saves so IndexedDB transactions don't collide.
       pendingSave = pendingSave.then(async () => {
         try {
-          // Check storage quota before writing
-          const quota = await checkStorageQuota();
-          if (quota && quota.usagePercent > 90) {
-            console.warn(`Storage at ${quota.usagePercent}% — state may not persist reliably`);
-          }
           if (db) {
             await new Promise((resolve, reject) => {
               const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -1313,13 +1097,9 @@
           }
         } catch (e) {
           console.error('saveState persistence failed:', e);
-          saveStatus = 'idle';
-          updateSyncIndicator('failed', 'Save failed');
-          return;
         }
-        saveStatus = 'saved-locally';
-        updateSyncIndicator('saved-locally', 'Saved locally');
       });
+      await pendingSave;
       queueSharedStateSave();
     }
 
@@ -1337,7 +1117,13 @@
       if (IS_OFFLINE || !driveFolderPath) { console.warn('[Drive Restore] Skipped: IS_OFFLINE:', IS_OFFLINE, 'driveFolderPath:', driveFolderPath); return { success: false, reason: 'unavailable' }; }
       try {
         const requestBody = { folderPath: driveFolderPath };
-        const result = await callBackend('form-state-read', requestBody);
+        const res = await fetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) }));
+        console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
+        if (!res.ok) {
+          const bodyText = await res.text().catch(() => '');
+          throw new Error(`Drive restore returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
+        }
+        const result = await res.json();
         console.log('[Drive Restore] /form-state/read result:', JSON.stringify({ found: result.found, hasState: !!result.state, modifiedTime: result.modifiedTime }));
         if (!result.found || !result.state) {
           sharedStateModifiedTime = null;
@@ -1425,11 +1211,11 @@
             tasks.forEach(t => { const ts = taskStates[t.id]; state.taskStates[t.id] = { issueDesc: ts.issueDesc, technicianActions: ts.technicianActions, issueMedia: ts.issueMedia.map(m => ({ tempId: m.tempId, thumbDataUrl: m.thumbDataUrl, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name, isBriefing: m.isBriefing })), workMedia: ts.workMedia.map(m => ({ tempId: m.tempId, thumbDataUrl: m.thumbDataUrl, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name })), materials: ts.materials, notes: ts.notes, status: ts.status, timer: { elapsed: ts.timer.elapsed }, supplyRuns: ts.supplyRuns }; });
       updateSyncIndicator('syncing', 'Saving to Drive…');
       try {
-        console.log('[Drive Save] writeSharedStateSnapshot with folderPath:', driveFolderPath);
+        console.log('[Drive Save] POST /api/form-state/write with folderPath:', driveFolderPath);
         const requestBody = { folderPath: driveFolderPath, state, expectedModifiedTime: sharedStateModifiedTime };
-        const result = await callBackend('form-state-write', requestBody);
-        console.log('[Drive Save] Response:', result);
-        if (result.conflict === true || result.status === 409) {
+        const res = await fetch('/api/form-state/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) });
+        console.log('[Drive Save] Response status:', res.status, 'ok:', res.ok);
+        if (res.status === 409) {
           sharedStateWriteRetries++;
           if (sharedStateWriteRetries > MAX_SHARED_STATE_WRITE_RETRIES) {
             sharedStateDirty = false;
@@ -1457,6 +1243,11 @@
           updateSyncIndicator('failed', 'Drive conflict — local copy kept; reload to restore');
           return;
         }
+        if (!res.ok) {
+          const bodyText = await res.text().catch(() => '');
+          throw new Error(`Drive save returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
+        }
+        const result = await res.json();
         if (!result.success) throw new Error(result.error || 'Drive rejected the save');
         sharedStateModifiedTime = result.modifiedTime || sharedStateModifiedTime;
         sharedStateSavedAt = Date.parse(savedAt);
@@ -1506,24 +1297,8 @@
 
       function restoreState(state) {
         if (!state) return;
-        // Safe recovery: validate state shape before applying. If the saved
-        // draft cannot be parsed or is from an incompatible schema version,
-        // keep the current (fresh) state rather than overwriting with corrupt data.
-        if (typeof state !== 'object' || Array.isArray(state)) {
-          console.warn('Ignoring saved state: not a plain object');
-          return;
-        }
-        if (state.version && state.version !== STATE_VERSION) {
-          console.warn(`Saved state version ${state.version} != current ${STATE_VERSION} — starting fresh`);
-          return;
-        }
         const localSavedAt = Date.parse(state.savedAt || 0);
         if (Number.isFinite(localSavedAt)) sharedStateSavedAt = Math.max(sharedStateSavedAt, localSavedAt);
-        // Restore the submission id so retries use the same id (idempotency).
-        // Only generate a new one here if none was ever saved (brand-new form).
-        if (state.submissionId && typeof state.submissionId === 'string' && state.submissionId.length > 0) {
-          submissionId = state.submissionId;
-        }
         if (state.unitPhoto && (state.unitPhoto.dataUrl || state.unitPhoto.driveFileId || state.unitPhoto.driveUrl || state.unitPhoto.thumbDataUrl)) {
           unitPhoto = { ...state.unitPhoto, dataUrl: state.unitPhoto.dataUrl || null, file: null };
           // The DOM is rendered after loadState; init re-renders restored media.
@@ -1581,7 +1356,14 @@
     async function getServerTime() {
       if (IS_OFFLINE) { serverTimeOffset = 0; return; }
       try {
-        const data = await callBackend('server-time', {});
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 1500);
+        const res = await fetch('/server-time', { signal: controller.signal });
+        clearTimeout(timeout);
+        if (!res.ok) throw new Error(`Server time HTTP ${res.status}`);
+        const text = await res.text();
+        if (!text) throw new Error('Empty response');
+        const data = JSON.parse(text);
         serverTimeOffset = data.serverTime - Date.now();
         serverTimeZone = null;
         if (typeof data.timeZone === 'string' && data.timeZone.trim()) {
@@ -1634,17 +1416,25 @@
         return false;
       }
       try {
-        const result = await callBackend('ensureFolder', {
-          property: CONFIG.propertyName,
-          unit: CONFIG.unitNumber,
-          date: new Date().toISOString().split('T')[0],
-          taskIds: CONFIG.taskIds
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 60000);
+        const res = await fetch(CONFIG.folderUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            property: CONFIG.propertyName,
+            unit: CONFIG.unitNumber,
+            date: new Date().toISOString().split('T')[0],
+            taskIds: CONFIG.taskIds
+          }),
+          signal: controller.signal
         });
-        if (!result.success) {
-          throw new Error(result.error || 'Drive folder operation failed');
-        }
-        const data = result;
+        clearTimeout(timeout);
+        console.log('[Drive Folder] /ensure-folder response status:', res.status, 'ok:', res.ok);
+        if (!res.ok) throw new Error(`Folder server returned HTTP ${res.status}`);
+        const data = await res.json();
         console.log('[Drive Folder] /ensure-folder response data:', JSON.stringify(data));
+        if (!data || data.success !== true || !data.folderPath)        throw new Error(data?.error || t('Drive folder was not created'));
         driveFolderPath = data.folderPath;
         tripNumber = Number(data.tripNumber) || 1;
         folderCreatedAt = new Date().toISOString();
@@ -1670,35 +1460,24 @@
       }
     }
 
-    // ===== IMAGE UPLOAD COMPRESSION ====
+    // ===== IMAGE UPLOAD COMPRESSION =====
     // Keep the camera's native pixel dimensions; reduce JPEG/WebP encoding size only.
-    // Max dimension for photos to avoid loading excessively large images into memory.
-    const MAX_IMAGE_DIMENSION = 1600;
     async function compressImageForUpload(file) {
       if (!file?.type?.startsWith('image/') || file.size <= CONFIG.imageCompressionThreshold) return file;
       let bitmap;
       try {
         bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-        // Downscale if either dimension exceeds MAX_IMAGE_DIMENSION
-        let drawWidth = bitmap.width;
-        let drawHeight = bitmap.height;
-        if (Math.max(drawWidth, drawHeight) > MAX_IMAGE_DIMENSION) {
-          const scale = MAX_IMAGE_DIMENSION / Math.max(drawWidth, drawHeight);
-          drawWidth = Math.round(drawWidth * scale);
-          drawHeight = Math.round(drawHeight * scale);
-        }
         const canvas = document.createElement('canvas');
-        canvas.width = drawWidth;
-        canvas.height = drawHeight;
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
         const context = canvas.getContext('2d');
         if (!context) return file;
-        context.drawImage(bitmap, 0, 0, drawWidth, drawHeight);
-        // Try initial quality first, then step down only if needed
-        const initialQuality = CONFIG.imageCompressionQuality;
-        const fallbackQualities = [0.72, 0.56, CONFIG.imageCompressionMinQuality].filter(q => Number.isFinite(q) && q >= CONFIG.imageCompressionMinQuality);
-        const qualitiesToTry = [initialQuality, ...fallbackQualities];
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const qualities = [CONFIG.imageCompressionQuality, 0.8, 0.72, 0.64, 0.56, 0.48, 0.42, 0.36, CONFIG.imageCompressionMinQuality]
+          .filter((quality, index, all) => Number.isFinite(quality) && quality >= CONFIG.imageCompressionMinQuality && all.indexOf(quality) === index)
+          .sort((a, b) => b - a);
         let bestBlob = null;
-        for (const quality of qualitiesToTry) {
+        for (const quality of qualities) {
           const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
           if (!blob) continue;
           if (!bestBlob || blob.size < bestBlob.size) bestBlob = blob;
@@ -1787,7 +1566,13 @@
     async function ensureOriginalMedia(media) {
       const key = media?.tempId || media?.driveFileId;
       if (!media || !key || !media.driveFileId || !imageLike(media) || driveOriginalUrls.has(key)) return;
-      driveOriginalUrls.set(key, `https://drive.google.com/uc?id=${encodeURIComponent(media.driveFileId)}&export=download`);
+      const headers = { 'Content-Type': 'application/json' };
+      if (CONFIG.apiKey) headers['x-api-key'] = CONFIG.apiKey;
+      const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-image.jpg' }) }));
+      if (!response.ok) throw new Error(`Media download returned HTTP ${response.status}`);
+      const blob = await response.blob();
+      if (!blob.type.startsWith('image/')) throw new Error(`Drive returned non-image content (${blob.type || 'unknown type'})`);
+      driveOriginalUrls.set(key, URL.createObjectURL(blob));
     }
     async function hydrateRestoredMedia() {
       const all = [unitPhoto, ...tasks.flatMap(t => [...(taskStates[t.id]?.issueMedia || []), ...(taskStates[t.id]?.workMedia || [])])].filter(Boolean);
@@ -1972,7 +1757,7 @@
         const now = new Date().toISOString();
         tripAccess.push({
           tripNumber: 1,
-          waitStart: now,
+          waitStart: now,        // Timer starts NOW with unit photo
           entryTime: null,
           waitMinutes: 0,
           tenantStatus: null,
@@ -2009,7 +1794,11 @@
       removeQueuedUpload(unitPhoto.tempId);
       if (unitPhoto.driveFileId) {
         try {
-          await callBackend('deleteMedia', { driveFileId: unitPhoto.driveFileId });
+          await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ driveFileId: unitPhoto.driveFileId })
+          }));
         } catch (e) { console.warn('Delete from Drive failed:', e); }
       }
       unitPhoto = null;
@@ -2464,7 +2253,7 @@
               <div class="collapsible-content">
                 <div class="field">
                   <label>${t('Issue Description')} <span class="required-badge">*</span></label>
-                  <textarea id="issueDesc-${task.id}" placeholder="${t('Describe the problem found...')}" readonly>${escapeHtml(task.issueDesc || '')}</textarea>
+                  <textarea id="issueDesc-${task.id}" placeholder="${t('Describe the problem found...')}" readonly>${escapeHtml(currentLang === 'es' && taskTranslationCache.get(task.id)?.issueDescEs ? taskTranslationCache.get(task.id).issueDescEs : ts.issueDesc || '')}</textarea>
                 </div>
                 <div class="field">
                   <label>${t('Before Photos')} ${t('(Reference)')} <span style="font-weight:normal;color:#6b7280;"> — Pre-loaded for reference</span></label>
@@ -2473,7 +2262,7 @@
                 </div>
                 <div class="field">
                   <label>${t('Technician Instructions')}</label>
-                  <textarea id="techActions-${task.id}" placeholder="${t('Instructions for what to do...')}" readonly>${escapeHtml(task.techActions || '')}</textarea>
+                  <textarea id="techActions-${task.id}" placeholder="${t('Instructions for what to do...')}" readonly>${escapeHtml(currentLang === 'es' && taskTranslationCache.get(task.id)?.technicianActionsEs ? taskTranslationCache.get(task.id).technicianActionsEs : ts.technicianActions || '')}</textarea>
                 </div>
                 </div>
               </div>
@@ -2726,7 +2515,11 @@
       removeQueuedUpload(tempId);
       if (media.driveFileId) {
         try {
-          await callBackend('deleteMedia', { driveFileId: media.driveFileId });
+          await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ driveFileId: media.driveFileId })
+          }));
         } catch (e) { console.warn('Delete from Drive failed:', e); }
       }
       arr.splice(idx, 1);
@@ -2928,9 +2721,6 @@
     }
 
     async function queueUpload(file, taskId, type, metadata) {
-      const tempId = metadata?.tempId;
-      // Prevent duplicate queue entries: skip if an item with the same tempId is already queued.
-      if (tempId && uploadQueue.some(item => item.tempId === tempId && item.taskId === taskId && item.type === type)) return;
       uploadQueue.push({ file, dataUrl: metadata?.dataUrl, taskId, type, metadata, timestamp: Date.now(), retries: 0 });
       updateSyncIndicator(IS_OFFLINE ? 'offline' : 'syncing', IS_OFFLINE ? `Saved offline — ${uploadQueue.length} queued` : `Syncing ${uploadQueue.length} ${t('file(s)...')}`);
       if (!isSyncing) flushUploadQueue();
@@ -3001,30 +2791,27 @@
         return true;
       }
       for (const [folderPath, group] of groups) {
+        const formData = new FormData();
+        formData.append('folderPath', folderPath);
+        formData.append('tripNumber', tripNumber);
+        group.items.forEach((item, i) => {
+          formData.append(`file_${i}`, item.file, buildMediaFileName(item.taskId, item.type, i + 1, item.file));
+          const uploadMetadata = { ...item.metadata };
+          delete uploadMetadata.dataUrl; // Keep the original blob only in the multipart file part.
+          formData.append(`metadata_${i}`, JSON.stringify({ ...uploadMetadata, taskId: item.taskId, type: item.type }));
+        });
         let data = null;
         try {
-          const results = [];
-          for (const item of group.items) {
-            const fileData = await fileToBase64(item.file);
-            const result = await callBackend('syncMedia', {
-              fileData,
-              fileName: buildMediaFileName(item.taskId, item.type, 1, item.file),
-              mimeType: item.file.type || 'application/octet-stream'
-            });
-            if (result.success) {
-              results.push({
-                tempId: item.metadata?.tempId,
-                driveFileId: result.fileId,
-                fileId: result.fileId,
-                driveUrl: result.fileUrl,
-                webViewLink: result.fileUrl,
-                success: true
-              });
-            } else {
-              results.push({ tempId: item.metadata?.tempId, success: false, error: result.error });
-            }
-          }
-          data = { success: true, files: results };
+          const res = await fetch(CONFIG.syncUrl, {
+            method: 'POST',
+            body: formData,
+            headers: CONFIG.apiKey ? { 'x-api-key': CONFIG.apiKey } : {}
+          });
+          const bodyText = await res.text();
+          try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
+          if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
+          if (!data || typeof data !== 'object') throw new Error('Upload server returned an invalid response');
+          const results = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
           const resultsByTempId = new Map(results.filter(r => r.tempId).map(r => [r.tempId, r]));
           let groupSucceeded = 0;
           group.items.forEach((item, index) => {
@@ -3046,8 +2833,7 @@
           // Retry failed items for this group.
           const retryItems = (group.retryItems || []).filter(item => item.retries < 3);
           if (retryItems.length) {
-            const baseDelay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
-            const delay = baseDelay + Math.floor(Math.random() * 1000);
+            const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
             setTimeout(async () => {
               uploadQueue.push(...retryItems);
               await saveState();
@@ -3078,8 +2864,7 @@
           }
           const retryItems = failedBatch.filter(item => item.retries < 3);
           if (retryItems.length) {
-            const baseDelay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
-            const delay = baseDelay + Math.floor(Math.random() * 1000); // jitter
+            const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
             setTimeout(async () => {
               uploadQueue.push(...retryItems);
               await saveState();
@@ -3105,7 +2890,13 @@
       try { localStorage.setItem(STATUS_RETRY_KEY, JSON.stringify(queue.slice(-50))); } catch (_) {}
     }
     async function postStatus(body) {
-      const result = await callBackend('sendStatus', body);
+      const response = await fetch(CONFIG.statusUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (!response.ok) throw new Error(`Status notification HTTP ${response.status}`);
+      const result = await response.json();
       if (result.success !== true || result.queued !== true) throw new Error('Status notification was not queued');
       return result;
     }
@@ -3170,26 +2961,11 @@
         window.jsPDF = window.jspdf.jsPDF;
         return;
       }
-      // Avoid duplicate script elements
-      if (document.querySelector('script[src*="jspdf"]')) {
-        // Script already injected, wait for it to load
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('jsPDF load timeout')), 5000);
-          const check = () => {
-            if (typeof window.jspdf !== 'undefined') { clearTimeout(timer); resolve(); }
-            else requestAnimationFrame(check);
-          };
-          check();
-        });
-        window.jsPDF = window.jspdf.jsPDF;
-        return;
-      }
       try {
         await Promise.race([
           new Promise((resolve, reject) => {
             const s = document.createElement('script');
             s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
-            s.async = true;
             s.onload = resolve;
             s.onerror = reject;
             document.head.appendChild(s);
@@ -3600,7 +3376,7 @@
                   doc.link(curX, curY, imgW, imgH, { url: m.driveUrl });
                 }
                 curX += imgW + gap;
-              } catch (e) { console.warn('PDF before-photo render failed:', e.message); }
+              } catch (e) {}
             });
             y = curY + imgH + 10;
           }
@@ -3638,7 +3414,7 @@
                   doc.link(curX, curY, imgW2, imgH2, { url: m.driveUrl });
                 }
                 curX += imgW2 + gap2;
-              } catch (e) { console.warn('PDF work-photo render failed:', e.message); }
+              } catch (e) {}
             });
             y = curY + imgH2 + 10;
           }
@@ -3904,34 +3680,32 @@
           unit: CONFIG.unitNumber,
           property: CONFIG.propertyName,
           driveFolderPath: driveFolderPath || '',
-          submissionId,
           tasks: tasks.map(t => ({ id: t.id, title: t.title, trade: t.trade }))
         };
 
-        saveStatus = 'submission-pending';
-        updateSyncIndicator('syncing', 'Submission pending…');
+        const headers = { 'Content-Type': 'application/json' };
+        if (CONFIG.apiKey) headers['x-api-key'] = CONFIG.apiKey;
 
-        const result = await callBackend('sendPdf', body);
-        const data = result;
-        if (!result.success) throw new Error(result.error || 'Submission failed');
+        const res = await fetch(CONFIG.webhookUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body)
+        });
 
-        saveStatus = 'submitted';
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
         btn.textContent = t('Report Sent');
         btn.classList.add('btn-success');
-        updateSyncIndicator('synced', 'Submitted successfully');
         setTimeout(() => {
           btn.textContent = originalText;
           btn.classList.remove('btn-success');
           btn.disabled = false;
-          saveStatus = 'idle';
-          updateSyncIndicator('synced', 'All synced');
         }, 3000);
       } catch (e) {
         console.error('Submit error:', e);
         btn.textContent = t('Error — Retry');
         btn.disabled = false;
-        saveStatus = 'idle';
-        updateSyncIndicator('failed', 'Submission failed — retrying');
         setTimeout(() => { btn.textContent = originalText; }, 3000);
       }
     }
@@ -3994,11 +3768,11 @@
       function stopListening() {
         isListening = false;
         activeFieldId = null;
+        activeBtn = null;
         if (recognition) {
           try { recognition.stop(); } catch (e) {}
         }
         updateBtn();
-        activeBtn = null;
       }
 
       return { supported, startListening, stopListening };
