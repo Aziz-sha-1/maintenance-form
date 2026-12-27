@@ -19,23 +19,38 @@ function base64UrlNoPadding(bytes) {
 }
 
 function canonicalJson(value) {
-  if (value === null) return 'null';
+  if (value === null) {
+    return 'null';
+  }
   if (Array.isArray(value)) {
+    for (var i = 0; i < value.length; i++) {
+      var item = value[i];
+      if (item === undefined || typeof item === 'function' || typeof item === 'symbol' || typeof item === 'bigint') {
+        throw new TypeError('Unsupported value in canonical JSON');
+      }
+    }
     return '[' + value.map(canonicalJson).join(',') + ']';
   }
   if (typeof value === 'object') {
-    const keys = Object.keys(value).sort();
+    var proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new TypeError('Only plain objects are supported');
+    }
+    var keys = Object.keys(value).sort();
     return '{' + keys.map(function(key) {
       return JSON.stringify(key) + ':' + canonicalJson(value[key]);
     }).join(',') + '}';
   }
-  if (typeof value === 'number' && !isFinite(value)) {
-    throw new Error('Unsupported value in canonical JSON');
-  }
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+  if (typeof value === 'string' || typeof value === 'boolean') {
     return JSON.stringify(value);
   }
-  throw new Error('Unsupported value in canonical JSON');
+  if (typeof value === 'number') {
+    if (!isFinite(value)) {
+      throw new TypeError('Non-finite number in canonical JSON');
+    }
+    return JSON.stringify(value);
+  }
+  throw new TypeError('Unsupported value in canonical JSON');
 }
 
 function nowMs() { return Date.now(); }

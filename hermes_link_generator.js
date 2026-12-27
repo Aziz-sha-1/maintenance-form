@@ -79,9 +79,7 @@ function nowMs() { return Date.now(); }
 
 function timingSafeEqual(a, b) {
   if (a.length !== b.length) return false;
-  let result = 0;
-  for (let i = 0; i < a.length; i++) result |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return result === 0;
+  return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }
 
 function validateTaskId(value) {

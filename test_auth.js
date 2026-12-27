@@ -7,15 +7,30 @@ const BASE = 'http://localhost:3002';
 const SIGNING_SECRET = process.env.SIGNING_SECRET || 'test-signing-secret-12345';
 const crypto = require('node:crypto');
 
-// Recursive canonical JSON serializer matching webhook_server.js
+// Recursive canonical JSON serializer matching webhook_server.js and hermes_link_generator.js
 function canonicalJson(value) {
   if (value === null) return 'null';
-  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (item === undefined || typeof item === 'function' || typeof item === 'symbol' || typeof item === 'bigint') {
+        throw new TypeError('Unsupported value in canonical JSON');
+      }
+    }
+    return '[' + value.map(canonicalJson).join(',') + ']';
+  }
   if (typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new TypeError('Only plain objects are supported');
+    }
     const keys = Object.keys(value).sort();
     return '{' + keys.map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
   }
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return JSON.stringify(value);
+  if (typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new TypeError('Non-finite number in canonical JSON');
+    return JSON.stringify(value);
+  }
   throw new TypeError('Unsupported value in canonical JSON');
 }
 
@@ -278,6 +293,52 @@ async function runTests() {
       const token = makeToken({ techId: '' });
       const res = await req('POST', '/api/auth/session', { token });
       if (res.status !== 401) throw new Error(`Expected 401 for empty techId in token, got ${res.status}`);
+    });
+
+    // ---- Task authorization: *** (session-scoped) ----
+    // Every test below shares the session created in the first token test:
+    // taskId=12345678, propertyId=568713, techId=3572565
+    console.log('\n--- Task authorization: *** (send-status) ---');
+    await test('send-status: valid taskId accepted → 200', async () => {
+      const res = await req('POST', '/api/send-status', { taskId: '12345678', status: 'completed' });
+      if (res.status !== 200) throw new Error(`Expected 200, got ${res.status}`);
+      if (!res.body.success) throw new Error(`Expected success: ${JSON.stringify(res.body)}`);
+      if (res.body.taskId !== '12345678') throw new Error(`Echoed taskId mismatch: ${JSON.stringify(res.body)}`);
+    });
+
+    await test('send-status: wrong taskId → 403 (another technician\'s task)', async () => {
+      const res = await req('POST', '/api/send-status', { taskId: '99999999', status: 'completed' });
+      if (res.status !== 403) throw new Error(`Expected 403 for wrong taskId, got ${res.status}`);
+    });
+
+    await test('send-status: session-scoped techId mismatch → 403 (cannot change tech ID)', async () => {
+      const res = await req('POST', '/api/send-status', { taskId: '12345678', techId: '0000000', status: 'completed' });
+      if (res.status !== 403) throw new Error(`Expected 403 for techId mismatch, got ${res.status}`);
+    });
+
+    await test('send-status: wrong propertyId → 403 (cannot change property ID)', async () => {
+      const res = await req('POST', '/api/send-status', { taskId: '12345678', propertyId: 'WrongProperty', status: 'completed' });
+      if (res.status !== 403) throw new Error(`Expected 403 for wrong propertyId, got ${res.status}`);
+    });
+
+    await test('send-status: missing taskId → 400', async () => {
+      const res = await req('POST', '/api/send-status', { status: 'completed' });
+      if (res.status !== 400) throw new Error(`Expected 400 for missing taskId, got ${res.status}`);
+    });
+
+    await test('send-status: empty taskId → 400', async () => {
+      const res = await req('POST', '/api/send-status', { taskId: '', status: 'completed' });
+      if (res.status !== 400) throw new Error(`Expected 400 for empty taskId, got ${res.status}`);
+    });
+
+    await test('send-status: malformed taskId → 400', async () => {
+      const res = await req('POST', '/api/send-status', { taskId: 'abc123', status: 'completed' });
+      if (res.status !== 400) throw new Error(`Expected 400 for malformed taskId, got ${res.status}`);
+    });
+
+    await test('send-status: payload.taskId without top-level taskId → 400', async () => {
+      const res = await req('POST', '/api/send-status', { payload: { taskId: '12345678' }, status: 'completed' });
+      if (res.status !== 400) throw new Error(`Expected 400 when taskId only in payload, got ${res.status}`);
     });
 
     // ---- CSRF tests ----

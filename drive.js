@@ -552,6 +552,8 @@ module.exports = {
   downloadDriveMedia,
   readSharedState,
   writeSharedState,
+  ensureAccessToken,
+  driveRequest,
   DriveError,
   DRIVE_ERROR_CLASSIFICATION,
   extractDriveErrorInfo,
