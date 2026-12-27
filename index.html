@@ -366,8 +366,6 @@
       taskTrades: params.get('trades') ? decodeURIComponent(params.get('trades')).split('|') : [],
       importantNotes: params.get('importantNotes') || '',
       accessInfo: params.get('accessInfo') || '',
-      signature: params.get('sig') || '',
-      expiration: params.get('exp') || '',
       webhookUrl: '/api/send-pdf',
       statusUrl: '/api/send-status',
       syncUrl: '/api/sync-media',
@@ -383,6 +381,8 @@
       imageCompressionQuality: 0.88,
       imageCompressionMinQuality: 0.25
     };
+
+    const CSRF_COOKIE_NAME = 'mf_csrf';
 
     const DEMO_TASKS = [
       { id: '1', title: 'AC Repair — Compressor Not Starting', trade: 'HVAC' },
@@ -778,18 +778,58 @@
       if (log) navigator.clipboard.writeText(log.innerText);
     }
 
+    // ---- Session & CSRF helpers ----
+    function readCookie(name) {
+      const match = document.cookie.match(new RegExp('(?:^|; )' + name.replace(/([\.$?*|{}\(\)\[\]\\\/\+^])/g, '\\$1') + '=([^;]*)'));
+      return match ? decodeURIComponent(match[1]) : null;
+    }
+
     // Protected endpoints authenticate with the browser's existing same-origin
-    // session. Never put the server API key in URL parameters or public markup.
+    // session cookie (Secure, HttpOnly, SameSite=Strict). Never put the server
+    // API key or signing secret in URL parameters or public markup.
     function getProtectedRequestOptions(options = {}) {
       const opts = { ...options, credentials: 'include' };
-      if (CONFIG.signature) opts.headers = { ...opts.headers, 'x-signature': CONFIG.signature };
-      if (CONFIG.expiration) opts.headers = { ...opts.headers, 'x-expiration': CONFIG.expiration };
+      const csrfToken = readCookie(CSRF_COOKIE_NAME);
+      if (csrfToken) opts.headers = { ...opts.headers, 'x-csrf-token': csrfToken };
       // Add ngrok Basic Auth header when on ngrok domain
       if (location.hostname.includes('ngrok')) {
         const auth = btoa('test:T5jMRCi0BnbM3CaDtRnR0xVP');
         opts.headers = { ...opts.headers, 'Authorization': 'Basic ' + auth };
       }
       return opts;
+    }
+
+    // Exchange a signed link token for a session cookie, then strip the token
+    // from the browser URL so it is not logged in history/referrers.
+    async function exchangeSignedToken() {
+      const params = new URLSearchParams(window.location.search);
+      const token = params.get('token');
+      if (!token) return false;
+      try {
+        const res = await fetch('/api/auth/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+          credentials: 'include'
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body.error || `Session exchange failed HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        // Remove token (and signature/expiration) from URL without reload
+        const cleanParams = new URLSearchParams(window.location.search);
+        cleanParams.delete('token');
+        cleanParams.delete('sig');
+        cleanParams.delete('exp');
+        const cleanUrl = window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : '');
+        window.history.replaceState({}, document.title, cleanUrl);
+        return true;
+      } catch (e) {
+        console.error('Signed token exchange failed:', e.message);
+        showLoadingError('Authentication failed: ' + e.message);
+        return false;
+      }
     }
 
     // Init task states
@@ -918,6 +958,9 @@
       try {
         showProgress('Step 1: Opening database...');
         await openDB();
+        // Exchange signed link token for session cookie before any protected API calls
+        showProgress('Step 1a: Authenticating session...');
+        await exchangeSignedToken();
         showProgress('Step 2: Loading saved state...');
         let hadSavedState = false;
         try {
@@ -2805,10 +2848,11 @@
         });
         let data = null;
         try {
+          const csrfToken = readCookie(CSRF_COOKIE_NAME);
           const res = await fetch(CONFIG.syncUrl, {
             method: 'POST',
             body: formData,
-            headers: CONFIG.signature ? { 'x-signature': CONFIG.signature, 'x-expiration': CONFIG.expiration } : {}
+            headers: csrfToken ? { 'x-csrf-token': csrfToken } : {}
           });
           const bodyText = await res.text();
           try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
@@ -3689,9 +3733,9 @@
           tasks: tasks.map(t => ({ id: t.id, title: t.title, trade: t.trade }))
         };
 
+        const csrfToken = readCookie(CSRF_COOKIE_NAME);
         const headers = { 'Content-Type': 'application/json' };
-        if (CONFIG.signature) headers['x-signature'] = CONFIG.signature;
-        if (CONFIG.expiration) headers['x-expiration'] = CONFIG.expiration;
+        if (csrfToken) headers['x-csrf-token'] = csrfToken;
 
         const res = await fetch(CONFIG.webhookUrl, {
           method: 'POST',

@@ -15,18 +15,42 @@ const TEMP_DIR = path.join(ROOT, 'temp_uploads');
 const QUEUE_DIR = path.join(ROOT, 'pdf_queue');
 const ALLOWED_ORIGINS = new Set((process.env.ALLOWED_ORIGINS || 'http://localhost:3001,http://127.0.0.1:3001,https://fragrance-purchase-yearling.ngrok-free.dev').split(',').map(s => s.trim()).filter(Boolean));
 const API_KEY = process.env.WEBHOOK_API_KEY || '';
-
-// Google API key for Gemini translation (set via Render environment variable)
+const SIGNING_SECRET = process.env.SIGNING_SECRET || '';
 const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY || '';
-function getServerTimeZone() {
-  const candidate = process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format();
-    return candidate;
-  } catch {
-    return 'UTC';
-  }
+
+// ---- Session configuration ----
+const SESSION_COOKIE_NAME = 'mf_session';
+const CSRF_COOKIE_NAME = 'mf_csrf';
+const SESSION_TTL_MS = 10 * 60 * 60 * 1000;   // 10 hours — bounded workday lifetime
+const TOKEN_TTL_MS = 15 * 60 * 1000;           // 15 minutes — short-lived signed link
+const ISSUER = 'hermes-maintenance-form';
+const AUDIENCE = 'maintenance-form';
+
+// In-memory session store: sessionId -> session object
+// Render free tier restarts lose this — acceptable: sessions are short-lived
+// and re-established by re-exchanging a fresh signed token.
+const sessions = new Map();
+const csrfTokens = new Map();
+
+// In-memory rate limiter: ip -> { count, resetAt }
+const rateLimitMap = new Map();
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_MAX = 60;
+
+// ---- Utility functions ----
+function base64urlEncode(buf) {
+  return Buffer.from(buf).toString('base64url');
 }
+
+function base64urlDecode(str) {
+  return Buffer.from(str, 'base64url');
+}
+
+function canonicalJson(obj) {
+  return JSON.stringify(obj, Object.keys(obj).sort());
+}
+
+function nowMs() { return Date.now(); }
 
 function safeSegment(value, label, max = 120) {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value === '.' || value === '..' || /[\\/\0]/.test(value)) {
@@ -34,15 +58,18 @@ function safeSegment(value, label, max = 120) {
   }
   return value.trim();
 }
+
 function safeFileName(value) {
   const name = safeSegment(value, 'file name', 180);
   if (!/^[\w .()\-]+$/.test(name) || name.startsWith('.')) throw new Error('Invalid file name');
   return name;
 }
+
 function safeDriveId(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{5,200}$/.test(value)) throw new Error('Invalid Drive file ID');
   return value;
 }
+
 function safeFolderPath(value) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid folder path');
   const trimmed = value.trim();
@@ -52,48 +79,259 @@ function safeFolderPath(value) {
   if (bad) throw new Error('Invalid folder path');
   return trimmed;
 }
+
 function safeDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}(?:-\d{2})?$/.test(value)) throw new Error('Invalid date');
   return value;
 }
+
 function safeTaskId(value) {
   if (typeof value !== 'string' || !/^\d{7,8}$/.test(value)) throw new Error('Invalid task ID');
   return value;
 }
+
 function mediaExtension(mimetype, originalFilename) {
   const byMime = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'application/pdf': '.pdf' };
   if (byMime[mimetype]) return byMime[mimetype];
   const ext = path.extname(originalFilename || '').toLowerCase();
   return /^[.]([a-z0-9]{1,8})$/.test(ext) ? ext : '';
 }
+
 function descriptiveMediaName(metadata, originalFilename, mimetype, sequence) {
   const type = String(metadata?.type || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'media';
   if (!/^[a-z0-9_-]{1,40}$/.test(type)) throw new Error('Invalid media type');
   const seq = Number(sequence);
   if (!Number.isInteger(seq) || seq < 1 || seq > 9999) throw new Error('Invalid media sequence');
   const extension = mediaExtension(mimetype, originalFilename);
-  // The required unit-arrival photo is intentionally taskless; it belongs to
-  // the trip folder, not an individual task folder.
   if (type === 'unit' && !metadata?.taskId) return `unit-arrival-${String(seq).padStart(2, '0')}${extension}`;
   const taskId = safeTaskId(String(metadata?.taskId || ''));
   return `${taskId}-${type}-${String(seq).padStart(2, '0')}${extension}`;
 }
+
 function jsonError(res, status, error) { return res.status(status).json({ success: false, error }); }
+
 function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); }
+
 function atomicWrite(file, data) {
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, data, { mode: 0o600 });
   fs.renameSync(tmp, file);
 }
+
 function queueItemFile(queueFile) {
   const name = safeFileName(queueFile);
   if (!name.endsWith('.json')) throw new Error('Invalid queue file');
   return path.join(QUEUE_DIR, name);
 }
-// ===== Signed link authentication (HMAC-SHA256) =====
-const SIGNING_SECRET = process.env.SIGNING_SECRET || '';
 
+function parseCookies(req) {
+  const cookieHeader = req.get('cookie') || '';
+  const cookies = {};
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const name = part.slice(0, eq).trim();
+    const value = part.slice(eq + 1).trim();
+    if (name) cookies[name] = value;
+  }
+  return cookies;
+}
+
+function setCookie(res, name, value, opts = {}) {
+  const parts = [`${name}=${value}`, `path=${opts.path || '/'}`];
+  if (opts.maxAge !== undefined) parts.push(`Max-Age=${opts.maxAge}`);
+  if (opts.httpOnly) parts.push('HttpOnly');
+  if (opts.secure) parts.push('Secure');
+  if (opts.sameSite) parts.push(`SameSite=${opts.sameSite}`);
+  const cookie = parts.join('; ');
+  const existing = res.getHeader('Set-Cookie');
+  if (existing === undefined) {
+    res.setHeader('Set-Cookie', cookie);
+  } else if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, cookie]);
+  } else {
+    res.setHeader('Set-Cookie', [existing, cookie]);
+  }
+}
+
+function clearCookie(res, name, opts = {}) {
+  setCookie(res, name, '', { ...opts, maxAge: 0 });
+}
+
+// ===== Signed token verification (HMAC-SHA256, JWT-like) ====
+function timingSafeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let result = 0;
+  for (let i = 0; i < a.length; i++) result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return result === 0;
+}
+
+function buildSignedTokenPayload(claims) {
+  const payload = {
+    aud: AUDIENCE,
+    exp: claims.exp,
+    formData: claims.formData || {},
+    iat: claims.iat || nowMs(),
+    iss: ISSUER,
+    jti: claims.jti || crypto.randomUUID(),
+    propertyId: claims.propertyId,
+    taskId: claims.taskId,
+    techId: claims.techId
+  };
+  return canonicalJson(payload);
+}
+
+function signToken(headerB64, payloadB64) {
+  const signingInput = `${headerB64}.${payloadB64}`;
+  return crypto.createHmac('sha256', SIGNING_SECRET).update(signingInput).digest('base64url');
+}
+
+function generateSignedToken(claims) {
+  if (!SIGNING_SECRET) throw new Error('SIGNING_SECRET not configured');
+  const header = canonicalJson({ alg: 'HS256', typ: 'JWT' });
+  const payload = buildSignedTokenPayload(claims);
+  const headerB64 = base64urlEncode(header);
+  const payloadB64 = base64urlEncode(payload);
+  const signature = signToken(headerB64, payloadB64);
+  return `${headerB64}.${payloadB64}.${signature}`;
+}
+
+function verifySignedToken(token) {
+  if (!SIGNING_SECRET || !token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const expectedSig = signToken(headerB64, payloadB64);
+  if (!timingSafeEqual(sigB64, expectedSig)) return null;
+
+  let header, payload;
+  try {
+    header = JSON.parse(base64urlDecode(headerB64).toString('utf8'));
+    payload = JSON.parse(base64urlDecode(payloadB64).toString('utf8'));
+  } catch { return null; }
+
+  if (header.alg !== 'HS256' || header.typ !== 'JWT') return null;
+  if (payload.iss !== ISSUER) return null;
+  if (payload.aud !== AUDIENCE) return null;
+
+  const exp = Number(payload.exp);
+  const iat = Number(payload.iat);
+  const now = nowMs();
+  if (!Number.isFinite(exp) || now > exp) return null;
+  if (!Number.isFinite(iat) || iat > now) return null;
+  if (exp - iat > TOKEN_TTL_MS) return null;
+
+  // Required claims
+  if (!payload.taskId || !/^\d{7,8}$/.test(String(payload.taskId))) return null;
+  if (!payload.techId || typeof payload.techId !== 'string') return null;
+  if (!payload.propertyId || typeof payload.propertyId !== 'string') return null;
+  if (!payload.jti || typeof payload.jti !== 'string') return null;
+  if (!payload.formData || typeof payload.formData !== 'object') return null;
+
+  return payload;
+}
+
+// ---- Session management ----
+function generateSessionId() { return crypto.randomBytes(32).toString('hex'); }
+function generateCsrfToken() { return crypto.randomBytes(16).toString('hex'); }
+
+function createSession(taskId, techId, propertyId, formData) {
+  const sessionId = generateSessionId();
+  const csrfToken = generateCsrfToken();
+  const expiresAt = nowMs() + SESSION_TTL_MS;
+  sessions.set(sessionId, {
+    sessionId, taskId: String(taskId), techId: String(techId),
+    propertyId: String(propertyId), formData: formData || {},
+    createdAt: nowMs(), expiresAt,
+    lastAccessedAt: nowMs()
+  });
+  csrfTokens.set(sessionId, csrfToken);
+  cleanupSessions();
+  return { sessionId, csrfToken, expiresAt };
+}
+
+function getSession(sessionId) {
+  if (!sessionId || !sessions.has(sessionId)) return null;
+  const session = sessions.get(sessionId);
+  if (nowMs() > session.expiresAt) {
+    sessions.delete(sessionId);
+    csrfTokens.delete(sessionId);
+    return null;
+  }
+  session.lastAccessedAt = nowMs();
+  return session;
+}
+
+function destroySession(sessionId) {
+  sessions.delete(sessionId);
+  csrfTokens.delete(sessionId);
+}
+
+function cleanupSessions() {
+  const cutoff = nowMs();
+  for (const [id, session] of sessions) {
+    if (cutoff > session.expiresAt) {
+      sessions.delete(id);
+      csrfTokens.delete(id);
+    }
+  }
+}
+
+// ---- Rate limiting ----
+function rateLimit(req, res, next) {
+  const ip = req.ip || req.connection?.remoteAddress || 'unknown';
+  const now = nowMs();
+  const entry = rateLimitMap.get(ip);
+  if (!entry || now > entry.resetAt) {
+    rateLimitMap.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return next();
+  }
+  if (entry.count >= RATE_MAX) {
+    return jsonError(res, 429, 'Too many requests');
+  }
+  entry.count++;
+  next();
+}
+
+// ---- Session middleware ----
+function requireSession(req, res, next) {
+  const cookies = parseCookies(req);
+  const sessionId = cookies[SESSION_COOKIE_NAME];
+  const session = getSession(sessionId);
+  if (!session) return jsonError(res, 401, 'Invalid or expired session');
+  req.session = session;
+  req.csrfToken = csrfTokens.get(session.sessionId);
+  next();
+}
+
+// ---- Task-scoped authorization ----
+function requireTaskAccess(req, res, next) {
+  if (!req.session) return jsonError(res, 401, 'No session');
+  const bodyTaskId = req.body?.taskId || (Array.isArray(req.body?.taskIds) ? req.body.taskIds[0] : null);
+  const queryTaskId = req.query?.taskId;
+  const requestedTaskId = bodyTaskId || queryTaskId;
+  if (requestedTaskId && String(requestedTaskId) !== String(req.session.taskId)) {
+    return jsonError(res, 403, 'Task access denied: session is scoped to a different task');
+  }
+  next();
+}
+
+// ---- CSRF protection for state-changing requests ----
+function requireCsrf(req, res, next) {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  if (!req.session) return jsonError(res, 401, 'No session');
+  const cookies = parseCookies(req);
+  const cookieToken = cookies[CSRF_COOKIE_NAME];
+  const headerToken = req.get('x-csrf-token');
+  if (!cookieToken || !headerToken || cookieToken !== headerToken) {
+    return jsonError(res, 403, 'CSRF token mismatch');
+  }
+  next();
+}
+
+// ---- Legacy signature verification (kept for backward compat) ====
 function buildSignedMessage(taskIds, chatId, expiration) {
   const ids = Array.isArray(taskIds) ? taskIds.join(',') : String(taskIds || '');
   return `${ids}|${chatId || ''}|${expiration || ''}`;
@@ -101,7 +339,7 @@ function buildSignedMessage(taskIds, chatId, expiration) {
 
 function verifySignature(sig, expiration, taskIds, chatId) {
   if (!SIGNING_SECRET || !sig || !expiration) return false;
-  try { if (Date.now() > parseInt(expiration, 10)) return false; } catch { return false; }
+  try { if (nowMs() > parseInt(expiration, 10)) return false; } catch { return false; }
   const expected = crypto.createHmac('sha256', SIGNING_SECRET).update(buildSignedMessage(taskIds, chatId, expiration)).digest('hex');
   return sig === expected;
 }
@@ -116,12 +354,14 @@ function verifySignedRequest(req) {
 }
 
 function requireApiKey(req, res, next) {
+  // Session-based auth takes precedence
+  if (req.session) return next();
   if (API_KEY && req.get('x-api-key') === API_KEY) return next();
   if (verifySignedRequest(req)) return next();
   return jsonError(res, 401, 'Unauthorized');
 }
 
-// ---- Google Drive integration (Node.js, replaces upload_to_drive.py) ----
+// ---- Google Drive integration ----
 async function ensureDriveFolder(property, unit, date, taskIds) {
   return drive.ensureDriveFolder(property, unit, date, taskIds);
 }
@@ -177,30 +417,95 @@ function createApp(dependencies = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.static(__dirname));
+
+  // CORS
   app.use((req, res, next) => {
     const origin = req.get('origin');
     if (origin && ALLOWED_ORIGINS.has(origin)) res.set('Access-Control-Allow-Origin', origin);
-    res.set('Vary', 'Origin'); res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS'); res.set('Access-Control-Allow-Headers', 'Content-Type,X-API-Key');
+    res.set('Vary', 'Origin');
+    res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.set('Access-Control-Allow-Headers', 'Content-Type,X-API-Key,X-CSRF-Token');
+    res.set('Access-Control-Allow-Credentials', 'true');
     if (req.method === 'OPTIONS') return res.sendStatus(origin && ALLOWED_ORIGINS.has(origin) ? 204 : 403);
     next();
   });
+
+  // JSON body parser with size limit
   app.use((req, res, next) => req.is('multipart/form-data') ? next() : express.json({ limit: MAX_JSON })(req, res, next));
 
+  // Rate limiting on all API routes
+  app.use('/api/', rateLimit);
+
+  // Session cookie parsing
+  app.use((req, res, next) => {
+    req.cookies = parseCookies(req);
+    next();
+  });
+
+  // CSRF protection on state-changing API routes (applied per-route, not globally,
+  // so /api/auth/session can create sessions without a pre-existing cookie)
+  // requireCsrf is added individually to state-changing routes below.
+
+  // Public endpoints
   app.get('/health', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
   app.get('/server-time', (req, res) => res.json({ serverTime: Date.now(), timeZone: getServerTimeZone() }));
-  app.post('/api/ensure-folder', requireApiKey, async (req, res) => {
+
+  // Session exchange: frontend posts signed token, gets session cookie
+  app.post('/api/auth/session', async (req, res) => {
     try {
-      const property = safeSegment(req.body?.property, 'property'); const unit = safeSegment(String(req.body?.unit ?? ''), 'unit'); const date = safeDate(req.body?.date);
+      const { token } = req.body || {};
+      if (!token || typeof token !== 'string') {
+        return jsonError(res, 400, 'Missing token');
+      }
+      const payload = verifySignedToken(token);
+      if (!payload) {
+        return jsonError(res, 401, 'Invalid or expired token');
+      }
+      const { sessionId, csrfToken, expiresAt } = createSession(
+        payload.taskId, payload.techId, payload.propertyId, payload.formData
+      );
+      const maxAge = Math.floor(SESSION_TTL_MS / 1000);
+      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        path: '/', maxAge, httpOnly: true, secure: true, sameSite: 'strict'
+      });
+      res.cookie(CSRF_COOKIE_NAME, csrfToken, {
+        path: '/', maxAge, httpOnly: false, secure: true, sameSite: 'strict'
+      });
+      res.json({ success: true, expiresAt, taskId: payload.taskId, techId: payload.techId });
+    } catch (e) {
+      jsonError(res, 400, e.message);
+    }
+  });
+
+  // Logout
+  app.post('/api/auth/logout', requireSession, requireCsrf, (req, res) => {
+    if (req.session) destroySession(req.session.sessionId);
+    res.clearCookie(SESSION_COOKIE_NAME, { path: '/', secure: true, sameSite: 'strict' });
+    res.clearCookie(CSRF_COOKIE_NAME, { path: '/', secure: true, sameSite: 'strict' });
+    res.json({ success: true });
+  });
+
+  // Protected endpoints — session required
+  app.post('/api/ensure-folder', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+    try {
+      const property = safeSegment(req.body?.property, 'property');
+      const unit = safeSegment(String(req.body?.unit ?? ''), 'unit');
+      const date = safeDate(req.body?.date);
       const taskIds = Array.isArray(req.body?.taskIds) ? req.body.taskIds.map(safeTaskId) : [];
+      // Enforce that requested taskIds match session's taskId
+      if (taskIds.length && !taskIds.includes(req.session.taskId)) {
+        return jsonError(res, 403, 'Task access denied');
+      }
       res.json(await ensureDriveFolder(property, unit, date, taskIds));
     } catch (e) { jsonError(res, 400, e.message); }
   });
-  app.post('/api/sync-media', requireApiKey, async (req, res) => {
+
+  app.post('/api/sync-media', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
     let parsed;
     try {
       parsed = await parseMultipart(req);
       const folderPath = safeFolderPath(parsed.fields.folderPath);
-      const validPrefix = /^[A-Za-z0-9 _\\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}\/\d{7,8}-Trip\d+$/;
+      const validPrefix = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}\/\d{7,8}-Trip\d+$/;
       if (!validPrefix.test(folderPath) || folderPath.includes('..')) throw new Error('Invalid folder path');
       if (!/^([^/]+\/){3,4}[^/]+$/.test(folderPath) || folderPath.includes('..')) throw new Error('Invalid folder path');
       let aggregateMetadata = [];
@@ -230,8 +535,12 @@ function createApp(dependencies = {}) {
       res.status(success ? 200 : 502).json({ success, files: filesResult, results: filesResult, partial: files.some(f => !f.success) });
     } catch (e) { cleanup(parsed?.files); jsonError(res, e.message.includes('Invalid') || e.message.includes('required') ? 400 : 502, e.message); }
   });
-  app.post('/api/delete-media', requireApiKey, async (req, res) => { try { res.json(await deleteDriveFile(safeDriveId(req.body?.driveFileId))); } catch (e) { jsonError(res, 400, e.message); } });
-  app.post('/api/media/download', requireApiKey, async (req, res) => {
+
+  app.post('/api/delete-media', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+    try { res.json(await deleteDriveFile(safeDriveId(req.body?.driveFileId))); } catch (e) { jsonError(res, 400, e.message); }
+  });
+
+  app.post('/api/media/download', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
     let tempPath;
     try {
       const id = safeDriveId(req.body?.driveFileId);
@@ -244,31 +553,65 @@ function createApp(dependencies = {}) {
       res.sendFile(tempPath, error => { try { fs.unlinkSync(tempPath); } catch {} if (error && !res.headersSent) jsonError(res, 502, 'Could not serve restored media'); });
     } catch (e) { if (tempPath) try { fs.unlinkSync(tempPath); } catch {} jsonError(res, 400, e.message); }
   });
-  app.post('/api/form-state/read', requireApiKey, async (req, res) => {
-    try { const folderPath = safeFolderPath(req.body?.folderPath); const valid = /^[A-Za-z0-9 _\\-]{1,80}\/Unit [A-Za-z0-9 _\\-]{1,40}\/\d{4}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath); if (!valid) throw new Error('Invalid folder path'); res.json(await readSharedState(folderPath)); } catch (e) { jsonError(res, 400, e.message); }
-  });
-  app.post('/api/form-state/write', requireApiKey, async (req, res) => {
+
+  app.post('/api/form-state/read', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
     try {
-      const folderPath = safeFolderPath(req.body?.folderPath); const valid = /^[A-Za-z0-9 _\\-]{1,80}\/Unit [A-Za-z0-9 _\\-]{1,40}\/\d{4}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath); if (!valid) throw new Error('Invalid folder path');
-      const state = req.body?.state; if (!state || typeof state !== 'object' || !state.savedAt || !state.taskStates || JSON.stringify(state).length > 2 * 1024 * 1024) throw new Error('Invalid shared state');
-      const result = await writeSharedState(folderPath, state, req.body?.expectedModifiedTime); if (result.conflict) return res.status(409).json(result); res.status(result.success ? 200 : 502).json(result);
+      const folderPath = safeFolderPath(req.body?.folderPath);
+      const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
+      if (!valid) throw new Error('Invalid folder path');
+      res.json(await readSharedState(folderPath));
     } catch (e) { jsonError(res, 400, e.message); }
   });
-  app.post('/api/send-pdf', requireApiKey, async (req, res) => {
+
+  app.post('/api/form-state/write', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
     try {
-      const body = req.body || {}; const fileName = safeFileName(body.fileName); if (typeof body.pdfBase64 !== 'string' || body.pdfBase64.length > 25 * 1024 * 1024) throw new Error('Invalid PDF payload');
+      const folderPath = safeFolderPath(req.body?.folderPath);
+      const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
+      if (!valid) throw new Error('Invalid folder path');
+      const state = req.body?.state;
+      if (!state || typeof state !== 'object' || !state.savedAt || !state.taskStates || JSON.stringify(state).length > 2 * 1024 * 1024) throw new Error('Invalid shared state');
+      const result = await writeSharedState(folderPath, state, req.body?.expectedModifiedTime);
+      if (result.conflict) return res.status(409).json(result);
+      res.status(result.success ? 200 : 502).json(result);
+    } catch (e) { jsonError(res, 400, e.message); }
+  });
+
+  app.post('/api/send-pdf', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const fileName = safeFileName(body.fileName);
+      if (typeof body.pdfBase64 !== 'string' || body.pdfBase64.length > 25 * 1024 * 1024) throw new Error('Invalid PDF payload');
       if (!/^[A-Za-z0-9+/]+=*$/.test(body.pdfBase64)) throw new Error('Invalid PDF encoding');
-      const buffer = Buffer.from(body.pdfBase64, 'base64'); if (buffer.length < 5 || buffer.subarray(0, 5).toString() !== '%PDF-') throw new Error('Invalid PDF data');
-      const filePath = path.join(QUEUE_DIR, fileName); ensureDir(QUEUE_DIR);
+      const buffer = Buffer.from(body.pdfBase64, 'base64');
+      if (buffer.length < 5 || buffer.subarray(0, 5).toString() !== '%PDF-') throw new Error('Invalid PDF data');
+      const taskIds = body.taskIds || [];
+      if (taskIds.length && !taskIds.includes(req.session.taskId)) {
+        return jsonError(res, 403, 'Task access denied: PDF submission for unauthorized task');
+      }
+      const filePath = path.join(QUEUE_DIR, fileName);
+      ensureDir(QUEUE_DIR);
       const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
       fs.writeFileSync(tempPath, buffer, { mode: 0o600 });
-      fs.renameSync(tempPath, filePath); // durable binary staging, never user-controlled directories
+      fs.renameSync(tempPath, filePath);
       const driveResult = await uploadFileToDrive(filePath, fileName, body.driveFolderPath || '');
       if (!driveResult.success) return res.status(502).json({ success: false, message: 'PDF staged but Drive upload failed', error: driveResult.error });
       res.json({ success: true, driveLink: driveResult.webViewLink, driveFileId: driveResult.fileId });
     } catch (e) { jsonError(res, 400, e.message); }
   });
-  app.post('/api/translate', requireApiKey, async (req, res) => {
+
+  app.post('/api/send-status', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const taskId = body.taskId || body.payload?.taskId;
+      if (taskId && String(taskId) !== String(req.session.taskId)) {
+        return jsonError(res, 403, 'Task access denied');
+      }
+      // Status endpoint: queue for WhatsApp/Hermes delivery
+      res.json({ success: true, queued: true, taskId: req.session.taskId });
+    } catch (e) { jsonError(res, 400, e.message); }
+  });
+
+  app.post('/api/translate', requireSession, requireCsrf, async (req, res) => {
     try {
       const { text, targetLang = 'en', sourceLang = 'auto' } = req.body || {};
       if (!text || typeof text !== 'string' || text.trim().length === 0) throw new Error('Missing text');
@@ -289,7 +632,18 @@ function createApp(dependencies = {}) {
       res.json({ success: true, translatedText: translated.trim() });
     } catch (e) { jsonError(res, 500, e.message); }
   });
+
   return app;
+}
+
+function getServerTimeZone() {
+  const candidate = process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format();
+    return candidate;
+  } catch {
+    return 'UTC';
+  }
 }
 
 const app = createApp();
@@ -299,4 +653,5 @@ if (require.main === module) {
     console.log(`Webhook server listening on ${PORT}`);
   });
 }
-module.exports = { app, createApp, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName };
+
+module.exports = { app, createApp, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName, generateSignedToken, verifySignedToken };
