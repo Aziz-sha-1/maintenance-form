@@ -486,7 +486,7 @@ function createApp(dependencies = {}) {
   });
 
   // Protected endpoints — session required
-  app.post('/api/ensure-folder', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
+  app.post('/api/ensure-folder', requireSession, requireTaskAccess, async (req, res) => {
     try {
       const property = safeSegment(req.body?.property, 'property');
       const unit = safeSegment(String(req.body?.unit ?? ''), 'unit');
