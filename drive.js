@@ -397,10 +397,9 @@ async function writeSharedState(folderPath, state, expectedModifiedTime) {
 
     const content = JSON.stringify(state, null, 2);
     const boundary = '----StateBoundary' + Date.now();
-    const metadata = JSON.stringify({
-      name: 'shared-state.json',
-      ...(folderId ? { parents: [folderId] } : {}),
-    });
+    const metadata = existing
+      ? { name: 'shared-state.json' }
+      : { name: 'shared-state.json', ...(folderId ? { parents: [folderId] } : {}) };
     const parts = [
       `--${boundary}`,
       'Content-Type: application/json; charset=UTF-8',
