@@ -33,8 +33,25 @@ function base64urlEncode(buf) {
   return Buffer.from(buf).toString('base64url');
 }
 
-function canonicalJson(obj) {
-  return JSON.stringify(obj, Object.keys(obj).sort());
+function canonicalJson(value) {
+  if (value === null) {
+    return 'null';
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map(canonicalJson).join(',') + ']';
+  }
+  if (typeof value === 'object') {
+    const keys = Object.keys(value).sort();
+    return '{' + keys.map(key =>
+      JSON.stringify(key) + ':' + canonicalJson(value[key])
+    ).join(',') + '}';
+  }
+  if (typeof value === 'string' ||
+      typeof value === 'number' ||
+      typeof value === 'boolean') {
+    return JSON.stringify(value);
+  }
+  throw new TypeError('Unsupported value in canonical JSON');
 }
 
 function nowMs() { return Date.now(); }

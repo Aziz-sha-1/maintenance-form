@@ -22,7 +22,7 @@ const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY || '';
 const SESSION_COOKIE_NAME = 'mf_session';
 const CSRF_COOKIE_NAME = 'mf_csrf';
 const SESSION_TTL_MS = 10 * 60 * 60 * 1000;   // 10 hours — bounded workday lifetime
-const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;           // 24 hours — signed link lifetime
+const TOKEN_TTL_MS = 15 * 60 * 1000;           // 15 minutes — signed link lifetime
 const ISSUER = 'hermes-maintenance-form';
 const AUDIENCE = 'maintenance-form';
 
@@ -46,8 +46,28 @@ function base64urlDecode(str) {
   return Buffer.from(str, 'base64url');
 }
 
-function canonicalJson(obj) {
-  return JSON.stringify(obj, Object.keys(obj).sort());
+function canonicalJson(value) {
+  if (value === null) {
+    return 'null';
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map(canonicalJson).join(',') + ']';
+  }
+  if (typeof value === 'object') {
+    const keys = Object.keys(value).sort();
+    return '{' + keys.map(key =>
+      JSON.stringify(key) + ':' + canonicalJson(value[key])
+    ).join(',') + '}';
+  }
+  if (typeof value === 'number' && !isFinite(value)) {
+    throw new TypeError('Unsupported value in canonical JSON');
+  }
+  if (typeof value === 'string' ||
+      typeof value === 'number' ||
+      typeof value === 'boolean') {
+    return JSON.stringify(value);
+  }
+  throw new TypeError('Unsupported value in canonical JSON');
 }
 
 function nowMs() { return Date.now(); }
@@ -309,12 +329,41 @@ function requireSession(req, res, next) {
 // ---- Task-scoped authorization ----
 function requireTaskAccess(req, res, next) {
   if (!req.session) return jsonError(res, 401, 'No session');
-  const bodyTaskId = req.body?.taskId || (Array.isArray(req.body?.taskIds) ? req.body.taskIds[0] : null);
-  const queryTaskId = req.query?.taskId;
-  const requestedTaskId = bodyTaskId || queryTaskId;
-  if (requestedTaskId && String(requestedTaskId) !== String(req.session.taskId)) {
-    return jsonError(res, 403, 'Task access denied: session is scoped to a different task');
+  const body = req.body || {};
+  const query = req.query || {};
+
+  // Collect task IDs from body (array preferred) or single taskId or query
+  let taskIds = [];
+  if (Array.isArray(body.taskIds)) {
+    taskIds = body.taskIds.map(String);
+  } else if (body.taskId) {
+    taskIds = [String(body.taskId)];
+  } else if (query.taskId) {
+    taskIds = [String(query.taskId)];
   }
+
+  // When task IDs are present, validate them strictly:
+  // - Reject empty arrays
+  // - Reject malformed IDs (must be 7-8 digits)
+  // - Reject any ID that does not equal the session's task ID
+  if (taskIds.length > 0) {
+    for (const tid of taskIds) {
+      if (!/^\d{7,8}$/.test(tid)) {
+        return jsonError(res, 400, 'Malformed task ID');
+      }
+      if (tid !== String(req.session.taskId)) {
+        return jsonError(res, 403, 'Task access denied: session is scoped to a different task');
+      }
+    }
+  } else if (Array.isArray(body.taskIds) && body.taskIds.length === 0) {
+    return jsonError(res, 400, 'Missing required task IDs');
+  }
+
+  // Validate property ID when provided in the body
+  if (body.propertyId && String(body.propertyId) !== String(req.session.propertyId)) {
+    return jsonError(res, 403, 'Property access denied: session is scoped to a different property');
+  }
+
   next();
 }
 
@@ -486,16 +535,32 @@ function createApp(dependencies = {}) {
   });
 
   // Protected endpoints — session required
-  app.post('/api/ensure-folder', requireSession, requireTaskAccess, async (req, res) => {
+  app.post('/api/ensure-folder', requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     try {
-      const property = safeSegment(req.body?.property, 'property');
-      const unit = safeSegment(String(req.body?.unit ?? ''), 'unit');
-      const date = safeDate(req.body?.date);
-      const taskIds = Array.isArray(req.body?.taskIds) ? req.body.taskIds.map(safeTaskId) : [];
-      // Enforce that requested taskIds match session's taskId
-      if (taskIds.length && !taskIds.includes(req.session.taskId)) {
-        return jsonError(res, 403, 'Task access denied');
+      const body = req.body || {};
+      const taskIds = Array.isArray(body.taskIds) ? body.taskIds : [];
+      // Require nonempty taskIds array
+      if (!taskIds.length) {
+        return jsonError(res, 400, 'Missing required task IDs');
       }
+      // Validate each task ID is well-formed and matches the session task
+      for (const tid of taskIds) {
+        if (!/^\d{7,8}$/.test(String(tid))) {
+          return jsonError(res, 400, 'Malformed task ID');
+        }
+        if (String(tid) !== String(req.session.taskId)) {
+          return jsonError(res, 403, 'Task access denied');
+        }
+      }
+      // Validate propertyId against session when provided
+      if (body.propertyId && String(body.propertyId) !== String(req.session.propertyId)) {
+        return jsonError(res, 403, 'Property access denied');
+      }
+      // Do not trust arbitrary property/unit/techId from the browser for authorization;
+      // they are accepted only as metadata for folder naming.
+      const property = safeSegment(String(body.property ?? ''), 'property');
+      const unit = safeSegment(String(body.unit ?? ''), 'unit');
+      const date = safeDate(body.date);
       res.json(await ensureDriveFolder(property, unit, date, taskIds));
     } catch (e) { jsonError(res, 400, e.message); }
   });

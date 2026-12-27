@@ -791,11 +791,6 @@
       const opts = { ...options, credentials: 'include' };
       const csrfToken = readCookie(CSRF_COOKIE_NAME);
       if (csrfToken) opts.headers = { ...opts.headers, 'x-csrf-token': csrfToken };
-      // Add ngrok Basic Auth header when on ngrok domain
-      if (location.hostname.includes('ngrok')) {
-        const auth = btoa('test:T5jMRCi0BnbM3CaDtRnR0xVP');
-        opts.headers = { ...opts.headers, 'Authorization': 'Basic ' + auth };
-      }
       return opts;
     }
 

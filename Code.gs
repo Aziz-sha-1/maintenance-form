@@ -1,41 +1,100 @@
 const SPREADSHEET_ID = '1TjSEjAJ-2vlSjcLOhp1eKj5sBuRJ-yu2S6vs4Eut7Rs';
-const SIGNING_SECRET = '96fef1f83323df0d88e91ae1f2d2a7f060a9d447a68f846f85fdc4814c2c9888';
 const FORM_BASE_URL = 'https://maintenance-form.onrender.com/';
+const TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes — must match server TOKEN_TTL_MS
 
-/**
- * Generates a signed JWT-like token for the maintenance form.
- * Same algorithm as hermes_link_generator.js (Node.js).
- */
-function generateSignedToken(taskId, techId, propertyId, formData) {
-  const header = Utilities.base64EncodeWebSafe(
-    Utilities.newBlob(Utilities.jsonStringify({alg: 'HS256', typ: 'JWT'}).getBytes())
-  );
-  const payload = {
-    aud: 'maintenance-form',
-    exp: Date.now() + 86400000,
-    formData: formData,
-    iat: Date.now(),
-    iss: 'hermes-maintenance-form',
-    jti: 'gas-' + Date.now(),
-    propertyId: propertyId,
-    taskId: taskId,
-    techId: techId
-  };
-  const payloadB64 = Utilities.base64EncodeWebSafe(
-    Utilities.newBlob(Utilities.jsonStringify(payload).getBytes())
-  );
-  const signingInput = header + '.' + payloadB64;
-  const sigBytes = Utilities.computeHmacSha256Signature(signingInput, SIGNING_SECRET);
-  const sigB64 = Utilities.base64EncodeWebSafe(Utilities.newBlob(sigBytes));
-  return header + '.' + payloadB64 + '.' + sigB64;
+const ISSUER = 'hermes-maintenance-form';
+const AUDIENCE = 'maintenance-form';
+
+function getSigningSecret() {
+  const props = PropertiesService.getScriptProperties();
+  const secret = props.getProperty('SIGNING_SECRET');
+  if (!secret || secret.trim().length === 0) {
+    throw new Error('SIGNING_SECRET not configured in Script Properties');
+  }
+  return secret.trim();
+}
+
+function base64UrlNoPadding(bytes) {
+  return Utilities.base64EncodeWebSafe(bytes).replace(/=+$/g, '');
+}
+
+function canonicalJson(value) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) {
+    return '[' + value.map(canonicalJson).join(',') + ']';
+  }
+  if (typeof value === 'object') {
+    const keys = Object.keys(value).sort();
+    return '{' + keys.map(function(key) {
+      return JSON.stringify(key) + ':' + canonicalJson(value[key]);
+    }).join(',') + '}';
+  }
+  if (typeof value === 'number' && !isFinite(value)) {
+    throw new Error('Unsupported value in canonical JSON');
+  }
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return JSON.stringify(value);
+  }
+  throw new Error('Unsupported value in canonical JSON');
+}
+
+function nowMs() { return Date.now(); }
+
+function generateUuidV4() {
+  const bytes = Utilities.getUuid(); // UUID v4, cryptographically random
+  return bytes.toString();
 }
 
 /**
- * Builds the complete form link: signed token + URL params that populate CONFIG.
- * URL params (taskIds, titles, trades, property, unit, tech, address, etc.)
- * survive the token strip because only token/sig/exp are deleted from the URL.
+ * Generates a signed JWT-like token for the maintenance form.
+ * Same algorithm as hermes_link_generator.js (Node.js): HMAC-SHA256,
+ * canonical JSON, base64url without padding.
+ * Claims: iss, aud, exp, iat, jti, taskId, techId, propertyId, formData.
+ * TTL: 15 minutes (TOKEN_TTL_MS).
  */
-function buildFormLink(token, taskId, propertyName, unit, techName, address, taskTitle, trade, importantNotes, accessInfo) {
+function generateSignedToken(taskId, techId, propertyId, formData) {
+  if (!taskId || !String(taskId).match(/^\d{7,8}$/)) {
+    throw new Error('Invalid task ID: ' + taskId);
+  }
+  if (!techId || typeof techId !== 'string') {
+    throw new Error('Invalid techId');
+  }
+  if (!propertyId || typeof propertyId !== 'string') {
+    throw new Error('Invalid propertyId');
+  }
+
+  const iat = nowMs();
+  const exp = iat + TOKEN_TTL_MS;
+  const jti = generateUuidV4();
+
+  const header = canonicalJson({ alg: 'HS256', typ: 'JWT' });
+  const payload = canonicalJson({
+    aud: AUDIENCE,
+    exp: exp,
+    formData: formData || {},
+    iat: iat,
+    iss: ISSUER,
+    jti: jti,
+    propertyId: propertyId,
+    taskId: String(taskId),
+    techId: techId
+  });
+
+  const headerB64 = base64UrlNoPadding(Utilities.newBlob(header).getBytes());
+  const payloadB64 = base64UrlNoPadding(Utilities.newBlob(payload).getBytes());
+  const signingInput = headerB64 + '.' + payloadB64;
+  const sigBytes = Utilities.computeHmacSha256Signature(signingInput, getSigningSecret());
+  const sigB64 = base64UrlNoPadding(Utilities.newBlob(sigBytes));
+
+  return headerB64 + '.' + payloadB64 + '.' + sigB64;
+}
+
+/**
+ * Builds the complete form link: signed token + non-sensitive URL params only.
+ * Sensitive fields (accessInfo, importantNotes, address) are NOT placed in URL
+ * parameters — HMAC provides integrity, not confidentiality.
+ */
+function buildFormLink(token, taskId, propertyName, unit, techName, taskTitle, trade) {
   const params = new URLSearchParams();
   params.set('token', token);
   if (taskId) params.set('taskIds', taskId);
@@ -44,9 +103,6 @@ function buildFormLink(token, taskId, propertyName, unit, techName, address, tas
   if (propertyName) params.set('property', propertyName);
   if (unit) params.set('unit', unit);
   if (techName) params.set('tech', techName);
-  if (address) params.set('address', address);
-  if (importantNotes) params.set('importantNotes', importantNotes);
-  if (accessInfo) params.set('accessInfo', accessInfo);
   return FORM_BASE_URL + '?' + params.toString();
 }
 
@@ -87,7 +143,7 @@ function generateAllLinks() {
     };
 
     const token = generateSignedToken(taskId, defaultTechId, defaultPropertyId, formData);
-    const link = buildFormLink(token, taskId, propertyName, unit, techName, address, taskTitle, trade, importantNotes, accessInfo);
+    const link = buildFormLink(token, taskId, propertyName, unit, techName, taskTitle, trade);
     links.push([link]);
   }
 
@@ -136,7 +192,7 @@ function doGet(e) {
   };
 
   const token = generateSignedToken(taskId, techId, propertyId, formData);
-  const link = buildFormLink(token, taskId, propertyName, unit, techName, address, taskTitle, trade, e.parameter.importantNotes || '', e.parameter.accessInfo || '');
+  const link = buildFormLink(token, taskId, propertyName, unit, techName, taskTitle, trade);
 
   return ContentService.createTextOutput(link)
       .setMimeType(ContentService.MimeType.TEXT);

@@ -1,8 +1,41 @@
 // Comprehensive security test for maintenance form authentication
 const http = require('http');
 const BASE = 'http://localhost:3002';
-const SIGNING_SECRET = 'test-signing-secret-12345';
+// Required: Token signing secret (must match server SIGNING_SECRET env var)
+const SIGNING_SECRET = process.env.SIGNING_SECRET || 'test-signing-secret-12345';
 const crypto = require('node:crypto');
+
+// Recursive canonical JSON serializer matching webhook_server.js
+function canonicalJson(value) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (typeof value === 'object') {
+    const keys = Object.keys(value).sort();
+    return '{' + keys.map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+  }
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return JSON.stringify(value);
+  throw new TypeError('Unsupported value in canonical JSON');
+}
+
+function makeToken(overrides = {}) {
+  const header = canonicalJson({ alg: 'HS256', typ: 'JWT' });
+  const payload = {
+    aud: 'maintenance-form',
+    exp: Date.now() + 15 * 60 * 1000, // 15-minute TTL matching server
+    formData: { address: '1051 Lee Road', unitNumber: '101', propertyName: 'Lee Road Apartments' },
+    iat: Date.now(),
+    iss: 'hermes-maintenance-form',
+    jti: crypto.randomUUID(),
+    propertyId: '568713',
+    taskId: '12345678',
+    techId: '3572565',
+    ...overrides
+  };
+  const headerB64 = Buffer.from(header).toString('base64url');
+  const payloadB64 = Buffer.from(canonicalJson(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(headerB64 + '.' + payloadB64).digest('base64url');
+  return headerB64 + '.' + payloadB64 + '.' + sig;
+}
 
 let passed = 0;
 let failed = 0;
@@ -51,7 +84,12 @@ function req(method, url, body, headers = {}) {
       method,
       headers: { 'Content-Type': 'application/json', ...headers }
     };
-    if (sessionCookie) opts.headers.Cookie = sessionCookie;
+    if (sessionCookie || csrfToken) {
+      const cookieParts = [];
+      if (sessionCookie) cookieParts.push(sessionCookie);
+      if (csrfToken) cookieParts.push('mf_csrf=' + csrfToken);
+      opts.headers.Cookie = cookieParts.join('; ');
+    }
     if (csrfToken && (method === 'POST' || method === 'PUT' || method === 'DELETE')) {
       opts.headers['x-csrf-token'] = csrfToken;
     }
@@ -79,10 +117,10 @@ function req(method, url, body, headers = {}) {
 }
 
 function makeToken(overrides = {}) {
-  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const header = canonicalJson({ alg: 'HS256', typ: 'JWT' });
   const payload = {
     aud: 'maintenance-form',
-    exp: Date.now() + 24 * 60 * 60 * 1000,
+    exp: Date.now() + 15 * 60 * 1000, // 15-minute TTL matching server
     formData: { address: '1051 Lee Road', unitNumber: '101', propertyName: 'Lee Road Apartments' },
     iat: Date.now(),
     iss: 'hermes-maintenance-form',
@@ -92,9 +130,10 @@ function makeToken(overrides = {}) {
     techId: '3572565',
     ...overrides
   };
-  const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(`${header}.${payloadB64}`).digest('base64url');
-  return `${header}.${payloadB64}.${sig}`;
+  const headerB64 = Buffer.from(header).toString('base64url');
+  const payloadB64 = Buffer.from(canonicalJson(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(headerB64 + '.' + payloadB64).digest('base64url');
+  return headerB64 + '.' + payloadB64 + '.' + sig;
 }
 
 async function runTests() {
@@ -177,13 +216,13 @@ async function runTests() {
 
   // 9. Task-scoped: different taskId → 403
   await test('Task-scoped: different taskId in body rejected', async () => {
-    const res = await req('POST', '/api/ensure-folder', { taskId: '99999999', property: 'Test', unit: '101', date: '2026-12' });
+    const res = await req('POST', '/api/ensure-folder', { taskIds: ['99999999'], property: 'Test', unit: '101', date: '2026-12' });
     if (res.status !== 403) throw new Error(`Expected 403 for wrong task, got ${res.status}`);
   });
 
   // 10. Task-scoped: correct taskId → not 403
   await test('Task-scoped: correct taskId allowed', async () => {
-    const res = await req('POST', '/api/ensure-folder', { taskId: '12345678', property: 'Test', unit: '101', date: '2026-12' });
+    const res = await req('POST', '/api/ensure-folder', { taskIds: ['12345678'], property: 'Test', unit: '101', date: '2026-12' });
     if (res.status === 403) throw new Error(`Correct taskId should not be 403, got ${res.status}`);
     if (res.status === 401) throw new Error('Session expired during test');
   });
