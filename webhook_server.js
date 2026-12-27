@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+const drive = require('./drive');
 
 const PORT = Number(process.env.PORT || 3001);
 const MAX_FILE_SIZE = Number(process.env.MAX_FILE_SIZE || 50 * 1024 * 1024);
@@ -171,38 +171,32 @@ async function processWhatsappQueue() {
   }
 }
 
-function runPythonScript(scriptPath, args) {
-  return new Promise(resolve => {
-    const child = spawn(process.env.PYTHON || 'python', [scriptPath, ...args], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = ''; let stderr = '';
-    child.stdout.on('data', d => { stdout += d.toString(); });
-    child.stderr.on('data', d => { stderr += d.toString(); });
-    child.on('error', err => resolve({ success: false, error: err.message }));
-    child.on('close', code => {
-      if (code !== 0) return resolve({ success: false, error: stderr.trim() || `Exit code ${code}` });
-      try { resolve(JSON.parse(stdout.trim())); } catch { resolve({ success: false, error: 'Drive helper returned invalid JSON' }); }
-    });
-  });
+// ---- Google Drive integration (Node.js, replaces upload_to_drive.py) ----
+async function ensureDriveFolder(property, unit, date, taskIds) {
+  return drive.ensureDriveFolder(property, unit, date, taskIds);
 }
-function ensureDriveFolder(property, unit, date, taskIds) { return runPythonScript(path.join(ROOT, 'upload_to_drive.py'), ['ensure-folder', property, unit, date, taskIds.join(',')]); }
-function batchUploadToDrive(files, folderPath) { return runPythonScript(path.join(ROOT, 'upload_to_drive.py'), ['batch-upload', folderPath, JSON.stringify(files)]); }
-function uploadFileToDrive(filePath, fileName, folderPath) { return runPythonScript(path.join(ROOT, 'upload_to_drive.py'), ['upload', filePath, fileName, folderPath]); }
-function deleteDriveFile(id) { return runPythonScript(path.join(ROOT, 'upload_to_drive.py'), ['delete', id]); }
-function downloadDriveMedia(id, output) { return runPythonScript(path.join(ROOT, 'upload_to_drive.py'), ['download-media', id, output]); }
-function readSharedState(folderPath) { return runPythonScript(path.join(ROOT, 'upload_to_drive.py'), ['read-state', folderPath]); }
+function batchUploadToDrive(files, folderPath) {
+  return drive.batchUploadToDrive(files, folderPath);
+}
+function uploadFileToDrive(filePath, fileName, folderPath) {
+  return drive.uploadFileToDrive(filePath, fileName, folderPath);
+}
+function deleteDriveFile(id) {
+  return drive.deleteDriveFile(id);
+}
+function downloadDriveMedia(id, output) {
+  return drive.downloadDriveMedia(id, output);
+}
+function readSharedState(folderPath) {
+  return drive.readSharedState(folderPath);
+}
 function writeSharedState(folderPath, state, expectedModifiedTime) {
   const stateFile = path.join(TEMP_DIR, `state-${crypto.randomUUID()}.json`);
-  fs.writeFileSync(stateFile, JSON.stringify(state), 'utf8');
-  try {
-    const args = ['write-state', folderPath, stateFile];
-    if (expectedModifiedTime) args.push(expectedModifiedTime);
-    return runPythonScript(path.join(ROOT, 'upload_to_drive.py'), args).finally(() => {
-      try { fs.unlinkSync(stateFile); } catch {}
-    });
-  } catch (e) {
-    try { fs.unlinkSync(stateFile); } catch {}
-    throw e;
-  }
+  return fsp.writeFile(stateFile, JSON.stringify(state), 'utf8').then(() =>
+    drive.writeSharedState(folderPath, state, expectedModifiedTime).finally(() => {
+      try { fsp.unlink(stateFile); } catch {}
+    })
+  );
 }
 function parseMultipart(req) {
   return new Promise((resolve, reject) => {
@@ -359,6 +353,7 @@ function createApp(dependencies = {}) {
 
 const app = createApp();
 if (require.main === module) {
+  drive.initDrive().catch(console.error);
   const server = app.listen(PORT, () => {
     console.log(`Webhook server listening on ${PORT}`);
     initWhatsApp().catch(console.error);
