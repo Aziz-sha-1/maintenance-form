@@ -1465,7 +1465,7 @@
       try {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 60000);
-        const res = await fetch(CONFIG.folderUrl, {
+        const res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1475,7 +1475,7 @@
             taskIds: CONFIG.taskIds
           }),
           signal: controller.signal
-        });
+        }));
         clearTimeout(timeout);
         console.log('[Drive Folder] /ensure-folder response status:', res.status, 'ok:', res.ok);
         if (!res.ok) throw new Error(`Folder server returned HTTP ${res.status}`);
