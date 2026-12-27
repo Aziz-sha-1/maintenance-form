@@ -505,7 +505,7 @@ function createApp(dependencies = {}) {
     try {
       parsed = await parseMultipart(req);
       const folderPath = safeFolderPath(parsed.fields.folderPath);
-      const validPrefix = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}\/\d{7,8}-Trip\d+$/;
+      const validPrefix = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/;
       if (!validPrefix.test(folderPath) || folderPath.includes('..')) throw new Error('Invalid folder path');
       if (!/^([^/]+\/){3,4}[^/]+$/.test(folderPath) || folderPath.includes('..')) throw new Error('Invalid folder path');
       let aggregateMetadata = [];
@@ -557,7 +557,7 @@ function createApp(dependencies = {}) {
   app.post('/api/form-state/read', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
     try {
       const folderPath = safeFolderPath(req.body?.folderPath);
-      const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
+      const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
       if (!valid) throw new Error('Invalid folder path');
       res.json(await readSharedState(folderPath));
     } catch (e) { jsonError(res, 400, e.message); }
@@ -566,7 +566,7 @@ function createApp(dependencies = {}) {
   app.post('/api/form-state/write', requireSession, requireTaskAccess, requireCsrf, async (req, res) => {
     try {
       const folderPath = safeFolderPath(req.body?.folderPath);
-      const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
+      const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
       if (!valid) throw new Error('Invalid folder path');
       const state = req.body?.state;
       if (!state || typeof state !== 'object' || !state.savedAt || !state.taskStates || JSON.stringify(state).length > 2 * 1024 * 1024) throw new Error('Invalid shared state');
