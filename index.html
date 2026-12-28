@@ -798,7 +798,10 @@
     // from the browser URL so it is not logged in history/referrers.
     async function exchangeSignedToken() {
       const params = new URLSearchParams(window.location.search);
-      const token = params.get('token');
+      let token = params.get('token');
+      if (!token) {
+        try { token = localStorage.getItem('mf_signed_token'); } catch {}
+      }
       if (!token) return false;
       try {
         const res = await fetch('/api/auth/session', {
@@ -820,6 +823,8 @@
           if (data.formData.unitNumber) CONFIG.unitNumber = data.formData.unitNumber;
           if (data.formData.techName) CONFIG.techName = data.formData.techName;
         }
+        // Persist token so subsequent visits (without ?token= URL param) can re-establish session
+        try { localStorage.setItem('mf_signed_token', token); } catch {}
         // Keep token in URL for session persistence & debugging if needed
         // const cleanParams = new URLSearchParams(window.location.search);
         // cleanParams.delete('token');
