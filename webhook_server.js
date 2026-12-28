@@ -30,7 +30,7 @@ function getSigningSecret() {
 const SESSION_COOKIE_NAME = 'mf_session';
 const CSRF_COOKIE_NAME = 'mf_csrf';
 const SESSION_TTL_MS = 10 * 60 * 60 * 1000;   // 10 hours — bounded workday lifetime
-const TOKEN_TTL_MS = 15 * 60 * 1000;           // 15 minutes — signed link lifetime
+const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;         // 24 hours — signed link lifetime
 const ISSUER = 'hermes-maintenance-form';
 const AUDIENCE = 'maintenance-form';
 

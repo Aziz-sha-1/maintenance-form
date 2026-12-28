@@ -4,7 +4,7 @@ const FORM_BASE_URL = 'https://maintenance-form.onrender.com/';
 // Sensitive fields (address, importantNotes, accessInfo) are posted here server-side
 // and never placed in signed tokens or URL query parameters.
 const SERVER_URL = process.env.SERVER_URL || FORM_BASE_URL;
-const TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes — must match server TOKEN_TTL_MS
+const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours — must match server TOKEN_TTL_MS
 
 const ISSUER = 'hermes-maintenance-form';
 const AUDIENCE = 'maintenance-form';

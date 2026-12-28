@@ -27,7 +27,7 @@ const FORM_BASE_URL = process.env.FORM_BASE_URL || 'https://maintenance-form.onr
 
 const ISSUER = 'hermes-maintenance-form';
 const AUDIENCE = 'maintenance-form';
-const TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes — signed link lifetime
+const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours — signed link lifetime
 
 function getSigningSecret() {
   const secret = process.env.HERMES_SIGNING_SECRET || process.env.SIGNING_SECRET;
@@ -112,7 +112,7 @@ function generateSignedToken(claims) {
 
   const formData = claims.formData || {};
   const iat = nowMs();
-  const ttlMs = Number.isFinite(claims.ttlMs) ? claims.ttlMs : 15 * 60 * 1000;
+  const ttlMs = Number.isFinite(claims.ttlMs) ? claims.ttlMs : 24 * 60 * 60 * 1000;
   const exp = iat + ttlMs;
   const jti = crypto.randomUUID();
 
