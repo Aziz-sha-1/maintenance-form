@@ -416,9 +416,11 @@ function requireTaskAccess(req, res, next) {
   } else if (body.taskId) {
     taskIds = [String(body.taskId)];
   } else if (req.session && req.session.taskId) {
-    // DO NOT fallback to session.taskId on missing/empty explicit taskIds in request,
-    // because requests that intentionally omit taskIds (to test validation) must fail with 400.
-    // Session fallback should only happen when session already has taskIds or for backward compat if needed.
+    // If taskIds not explicitly provided in body, fallback to session.taskId
+    if ((!taskIds || taskIds.length === 0) && req.session && req.session.taskId) {
+      taskIds = [String(req.session.taskId)];
+      body.taskIds = taskIds;
+    }
   }
 
   // Reject missing or empty taskIds
