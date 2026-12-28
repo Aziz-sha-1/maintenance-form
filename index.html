@@ -1238,6 +1238,11 @@
         console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
         if (!res.ok) {
           const bodyText = await res.text().catch(() => '');
+          // Treat "shared state not found" as a new form — not a blocking error
+          if (bodyText.includes('shared state not found')) {
+            sharedStateModifiedTime = null;
+            return { success: true, found: false };
+          }
           throw new Error(`Drive restore returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
         }
         const result = await res.json();

@@ -858,6 +858,10 @@ function createApp(dependencies = {}) {
       if (!valid) throw new Error('Invalid folder path');
       const result = await readSharedState(folderPath);
       if (!result.success) {
+        // "shared state not found" is normal for a new form — return 200, not 502
+        if (result.notFound) {
+          return res.json({ success: true, found: false, state: null });
+        }
         const classified = classifyDriveError(new Error(result.error));
         return res.status(502).json({ success: false, error: classified.message, classification: classified.classification });
       }
