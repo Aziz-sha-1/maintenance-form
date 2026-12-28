@@ -40,6 +40,11 @@ const AUDIENCE = 'maintenance-form';
 const sessions = new Map();
 const csrfTokens = new Map();
 
+// Task-scoped sensitive data store: taskId -> { address, importantNotes, accessInfo, ... }
+// Populated server-side (Code.gs posts task data via x-api-key; never in token or URL).
+// Technician retrieves via authenticated GET /api/task-data after session exchange.
+const taskDataStore = new Map();
+
 // In-memory rate limiter: ip -> { count, resetAt }
 const rateLimitMap = new Map();
 const RATE_WINDOW_MS = 60 * 1000;
@@ -414,13 +419,6 @@ function requireTaskAccess(req, res, next) {
     return jsonError(res, 403, 'Tech access denied: session is scoped to a different technician');
   }
 
-  // Authorized task record for downstream handlers
-  req.authorizedTask = {
-    taskId: String(req.session.taskId),
-    propertyId: String(req.session.propertyId),
-    techId: String(req.session.techId)
-  };
-
   next();
 }
 
@@ -600,6 +598,42 @@ function createApp(dependencies = {}) {
         path: '/', maxAge, httpOnly: false, secure: true, sameSite: 'strict'
       });
       res.json({ success: true, expiresAt, taskId: payload.taskId, techId: payload.techId });
+    } catch (e) {
+      jsonError(res, 400, e.message);
+    }
+  });
+
+  // Task-scoped sensitive data: Code.gs (server-side) POSTs address/importantNotes/accessInfo
+  // keyed by taskId. Authenticated via x-api-key (server-to-server) or existing session.
+  app.post('/api/task-data', requireOrigin, requireApiKey, async (req, res) => {
+    try {
+      const { taskId, address, importantNotes, accessInfo } = req.body || {};
+      if (!taskId || !/^\d{7,8}$/.test(String(taskId))) {
+        return jsonError(res, 400, 'Missing or invalid taskId');
+      }
+      taskDataStore.set(String(taskId), {
+        taskId: String(taskId),
+        address: String(address || ''),
+        importantNotes: String(importantNotes || ''),
+        accessInfo: String(accessInfo || ''),
+        updatedAt: nowMs()
+      });
+      res.json({ success: true, taskId: String(taskId) });
+    } catch (e) {
+      jsonError(res, 400, e.message);
+    }
+  });
+
+  // Task-scoped sensitive data: technician retrieves address/importantNotes/accessInfo
+  // for their session-scoped task. Never in URL, never in token, never in browser storage.
+  app.get('/api/task-data', requireOrigin, requireSession, async (req, res) => {
+    try {
+      const taskId = String(req.session.taskId);
+      const data = taskDataStore.get(taskId);
+      if (!data) {
+        return jsonError(res, 404, 'Task data not found');
+      }
+      res.json({ success: true, taskId, ...data });
     } catch (e) {
       jsonError(res, 400, e.message);
     }
@@ -840,4 +874,7 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app, createApp, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName, canonicalJson, generateSignedToken, verifySignedToken };
+// sessions and csrfTokens are exported for test/observability only.
+// They are in-memory and lost on Render restart by design; sessions are
+// re-established by re-exchanging a still-valid signed link (no database/Redis).
+module.exports = { app, createApp, sessions, csrfTokens, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName, canonicalJson, generateSignedToken, verifySignedToken };

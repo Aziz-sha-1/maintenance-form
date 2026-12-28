@@ -1,5 +1,9 @@
 const SPREADSHEET_ID = '1TjSEjAJ-2vlSjcLOhp1eKj5sBuRJ-yu2S6vs4Eut7Rs';
 const FORM_BASE_URL = 'https://maintenance-form.onrender.com/';
+// Express server base URL for task-scoped sensitive data storage (x-api-key authenticated).
+// Sensitive fields (address, importantNotes, accessInfo) are posted here server-side
+// and never placed in signed tokens or URL query parameters.
+const SERVER_URL = process.env.SERVER_URL || FORM_BASE_URL;
 const TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes — must match server TOKEN_TTL_MS
 
 const ISSUER = 'hermes-maintenance-form';
@@ -122,6 +126,40 @@ function buildFormLink(token, taskId, propertyName, unit, techName, taskTitle, t
 }
 
 /**
+ * Posts task-scoped sensitive data (address, importantNotes, accessInfo) to the
+ * Express server for authenticated, task-scoped retrieval by the technician frontend.
+ * Never stored in signed tokens or URL query parameters.
+ * Requires WEBHOOK_API_KEY to be set on the Express server and x-api-key header.
+ */
+function postTaskData(taskId, address, importantNotes, accessInfo) {
+  try {
+    const url = SERVER_URL.replace(/\/$/, '') + '/api/task-data';
+    const payload = {
+      taskId: String(taskId),
+      address: address || '',
+      importantNotes: importantNotes || '',
+      accessInfo: accessInfo || ''
+    };
+    const options = {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify(payload),
+      headers: { 'x-api-key': getSigningSecret() },
+      muteHttpExceptions: true
+    };
+    const response = UrlFetchApp.fetch(url, options);
+    const code = response.getResponseCode();
+    if (code >= 200 && code < 300) {
+      console.log('Task data stored for task ' + taskId);
+    } else {
+      console.warn('postTaskData returned HTTP ' + code + ' for task ' + taskId + ': ' + response.getContentText());
+    }
+  } catch (e) {
+    console.warn('postTaskData failed for task ' + taskId + ': ' + e.toString());
+  }
+}
+
+/**
  * Generates complete form links for all rows in the spreadsheet
  * and populates column M ("link").
  */
@@ -146,15 +184,16 @@ function generateAllLinks() {
     const importantNotes = row[8] || '';
     const accessInfo = row[9] || '';
 
+    // Post sensitive fields server-side so the technician can retrieve them
+    // via authenticated GET /api/task-data. Never in the token or URL.
+    postTaskData(taskId, address, importantNotes, accessInfo);
+
     const formData = {
-      address: address,
       unitNumber: unit,
       propertyName: propertyName,
       techName: techName,
       taskTitles: taskTitle ? [taskTitle] : [],
-      taskTrades: trade ? [trade] : [],
-      importantNotes: importantNotes,
-      accessInfo: accessInfo
+      taskTrades: trade ? [trade] : []
     };
 
     const token = generateSignedToken(taskId, defaultTechId, defaultPropertyId, formData);
@@ -188,7 +227,6 @@ function doGet(e) {
   const taskId = e.parameter.taskId;
   const techId = e.parameter.techId || '3572565';
   const propertyId = e.parameter.propertyId || '568713';
-  const address = e.parameter.address || '';
   const unit = e.parameter.unit || '';
   const propertyName = e.parameter.propertyName || '';
   const techName = e.parameter.techName || '';
@@ -196,14 +234,11 @@ function doGet(e) {
   const trade = e.parameter.trade || '';
 
   const formData = {
-    address: address,
     unitNumber: unit,
     propertyName: propertyName,
     techName: techName,
     taskTitles: taskTitle ? [taskTitle] : [],
-    taskTrades: trade ? [trade] : [],
-    importantNotes: e.parameter.importantNotes || '',
-    accessInfo: e.parameter.accessInfo || ''
+    taskTrades: trade ? [trade] : []
   };
 
   const token = generateSignedToken(taskId, techId, propertyId, formData);

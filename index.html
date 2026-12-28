@@ -247,11 +247,11 @@
       </div>
       <div class="field">
         <label>${t('Important Notes')}</label>
-        <textarea readonly class="readonly-field"></textarea>
+        <textarea id="importantNotes" readonly class="readonly-field"></textarea>
       </div>
       <div class="field">
         <label>${t('Access Info')}</label>
-        <textarea readonly class="readonly-field"></textarea>
+        <textarea id="accessInfo" readonly class="readonly-field"></textarea>
       </div>
     </div>
 
@@ -358,14 +358,14 @@
     const CONFIG = {
       techName: params.get('tech') || '',
       propertyName: params.get('property') || '',
-      address: params.get('address') || '',
       unitNumber: params.get('unit') || '',
       chatId: params.get('chatId') || '',
       taskIds: params.get('taskIds') ? params.get('taskIds').split(',') : [],
       taskTitles: params.get('titles') ? decodeURIComponent(params.get('titles')).split('|') : [],
       taskTrades: params.get('trades') ? decodeURIComponent(params.get('trades')).split('|') : [],
-      importantNotes: params.get('importantNotes') || '',
-      accessInfo: params.get('accessInfo') || '',
+      address: '',
+      importantNotes: '',
+      accessInfo: '',
       webhookUrl: '/api/send-pdf',
       statusUrl: '/api/send-status',
       syncUrl: '/api/sync-media',
@@ -827,6 +827,43 @@
       }
     }
 
+    // Fetch task-scoped sensitive data (address, importantNotes, accessInfo) from the
+    // authenticated server endpoint. Never from URL params — those are stripped after
+    // token exchange. Requires a valid session cookie (set by exchangeSignedToken).
+    async function fetchTaskData() {
+      try {
+        const res = await fetch('/api/task-data', {
+          method: 'GET',
+          credentials: 'include',
+          headers: getProtectedRequestOptions().headers || {}
+        });
+        if (!res.ok) {
+          if (res.status === 404) {
+            console.warn('Task data not found for session task — sensitive fields will be blank');
+            return;
+          }
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body.error || `fetchTaskData failed HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        CONFIG.address = data.address || '';
+        CONFIG.importantNotes = data.importantNotes || '';
+        CONFIG.accessInfo = data.accessInfo || '';
+        // Populate readonly display fields
+        const addrDisplay = document.getElementById('addressDisplay');
+        const addrInput = document.getElementById('address');
+        const notesEl = document.getElementById('importantNotes');
+        const accessEl = document.getElementById('accessInfo');
+        if (addrDisplay) addrDisplay.textContent = CONFIG.address || '—';
+        if (addrInput) addrInput.value = CONFIG.address || '';
+        if (notesEl) notesEl.value = CONFIG.importantNotes || '';
+        if (accessEl) accessEl.value = CONFIG.accessInfo || '';
+      } catch (e) {
+        console.error('fetchTaskData failed:', e.message);
+        // Non-fatal: form can still be used, sensitive fields just won't prefill
+      }
+    }
+
     // Init task states
     tasks.forEach(t => {
       taskStates[t.id] = {
@@ -956,6 +993,10 @@
         // Exchange signed link token for session cookie before any protected API calls
         showProgress('Step 1a: Authenticating session...');
         await exchangeSignedToken();
+        // Fetch task-scoped sensitive data (address, importantNotes, accessInfo) from
+        // authenticated server endpoint — never from URL params.
+        showProgress('Step 1b: Loading task data...');
+        await fetchTaskData();
         showProgress('Step 2: Loading saved state...');
         let hadSavedState = false;
         try {

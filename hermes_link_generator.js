@@ -144,7 +144,7 @@ function generateSignedToken(claims) {
  * @param {string} opts.taskId
  * @param {string} opts.techId
  * @param {string} opts.propertyId
- * @param {Object} opts.formData - Initial form data (address, unitNumber, propertyName, importantNotes, accessInfo, techName, taskTitles, taskTrades)
+ * @param {Object} opts.formData - Initial form data (unitNumber, propertyName, techName, taskTitles, taskTrades — sensitive fields excluded from token payload)
  * @param {string} [opts.baseUrl] - Form base URL (default FORM_BASE_URL env or https://maintenance-form.onrender.com/)
  * @param {number} [opts.ttlMs] - Token lifetime in ms
  * @returns {string} Full URL with ?token=<signed_token>
@@ -206,26 +206,23 @@ function verifyToken(token) {
 module.exports = { generateSignedToken, buildFormUrl, verifyToken, canonicalJson };
 
 if (require.main === module) {
-  // CLI usage: node hermes_link_generator.js <taskId> <techId> <propertyId> [address] [unit] [propertyName]
+  // CLI usage: node hermes_link_generator.js <taskId> <techId> <propertyId> [unit] [propertyName] [techName] [trades]
   const args = process.argv.slice(2);
   if (args.length < 3) {
-    console.error('Usage: node hermes_link_generator.js <taskId> <techId> <propertyId> [address] [unit] [propertyName] [techName] [trades] [importantNotes] [accessInfo]');
+    console.error('Usage: node hermes_link_generator.js <taskId> <techId> <propertyId> [unit] [propertyName] [techName] [trades]');
     process.exit(1);
   }
 
-  const [taskId, techId, propertyId, address, unit, propertyName, techName, trades, importantNotes, accessInfo] = args;
+  const [taskId, techId, propertyId, unit, propertyName, techName, trades] = args;
 
   const url = buildFormUrl({
     taskId, techId, propertyId,
     formData: {
-      address: address || '',
       unitNumber: unit || '',
       propertyName: propertyName || '',
       techName: techName || '',
       taskTitles: [],
-      taskTrades: trades ? trades.split('|') : [],
-      importantNotes: importantNotes || '',
-      accessInfo: accessInfo || ''
+      taskTrades: trades ? trades.split('|') : []
     }
   });
 
