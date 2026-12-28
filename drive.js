@@ -233,6 +233,21 @@ async function getRootFolderId() {
 async function initDrive() {
   try {
     await fsp.mkdir(HERMES_HOME, { recursive: true });
+    // Auto-write credential files from env vars if present
+    if (process.env.GOOGLE_TOKEN_JSON) {
+      let val = process.env.GOOGLE_TOKEN_JSON.trim();
+      if (!val.startsWith('{')) {
+        val = Buffer.from(val, 'base64').toString('utf8');
+      }
+      fs.writeFileSync(TOKEN_PATH, val, 'utf8');
+    }
+    if (process.env.GOOGLE_CLIENT_SECRET_JSON) {
+      let val = process.env.GOOGLE_CLIENT_SECRET_JSON.trim();
+      if (!val.startsWith('{')) {
+        val = Buffer.from(val, 'base64').toString('utf8');
+      }
+      fs.writeFileSync(CLIENT_SECRET_PATH, val, 'utf8');
+    }
     if (!readCredentials()) {
       initError = initError || 'Failed to read credentials';
       console.error('Google Drive init failed:', initError);

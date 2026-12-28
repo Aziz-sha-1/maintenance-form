@@ -6,7 +6,7 @@ services:
     branch: main
     rootDir: .
     buildCommand: npm install
-    startCommand: bash -c 'mkdir -p "$HERMES_HOME" && echo "$GOOGLE_TOKEN_JSON" | base64 -d > "$HERMES_HOME/google_token.json" && echo "$GOOGLE_CLIENT_SECRET_JSON" | base64 -d > "$HERMES_HOME/google_client_secret.json" && node webhook_server.js'
+    startCommand: node webhook_server.js
     envVars:
       - key: HERMES_HOME
         value: /opt/render/.hermes
