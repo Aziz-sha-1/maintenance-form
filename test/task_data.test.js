@@ -269,9 +269,11 @@ async function runTests() {
       if (res.status !== 401) throw new Error(`Expected 401, got ${res.status}`);
     });
 
-    await test('POST with disallowed origin → 403 (requireOrigin)', async () => {
+    await test('POST accepts valid x-api-key regardless of Origin (requireOrigin removed)', async () => {
+      // Code.gs posts server-to-server with no browser Origin header; origin must
+      // not gate /api/task-data — only x-api-key (or an existing session) does.
       const res = await req('POST', '/api/task-data', { taskId: '33333333', address: 'x' }, { 'x-api-key': API_KEY, Origin: 'https://evil.example.com' });
-      if (res.status !== 403) throw new Error(`Expected 403, got ${res.status}`);
+      if (res.status !== 200) throw new Error(`Expected 200, got ${res.status}: ${JSON.stringify(res.body)}`);
     });
 
     // ---- D. GET /api/task-data: session-scoped retrieval ----

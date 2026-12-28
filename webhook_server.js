@@ -605,7 +605,7 @@ function createApp(dependencies = {}) {
 
   // Task-scoped sensitive data: Code.gs (server-side) POSTs address/importantNotes/accessInfo
   // keyed by taskId. Authenticated via x-api-key (server-to-server) or existing session.
-  app.post('/api/task-data', requireOrigin, requireApiKey, async (req, res) => {
+  app.post('/api/task-data', requireApiKey, async (req, res) => {
     try {
       const { taskId, address, importantNotes, accessInfo } = req.body || {};
       if (!taskId || !/^\d{7,8}$/.test(String(taskId))) {

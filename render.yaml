@@ -12,6 +12,9 @@ services:
         value: /opt/render/.hermes
       - key: GOOGLE_WORKSPACE_SCRIPTS
         value: .
+      # Required Render dashboard env vars (sync: false — set values in the Render dashboard,
+      # not in this file): GOOGLE_API_KEY, GOOGLE_TOKEN_JSON, GOOGLE_CLIENT_SECRET_JSON,
+      # WEBHOOK_API_KEY, SIGNING_SECRET, APP_ORIGIN
       - key: GOOGLE_API_KEY
         sync: false
       - key: GOOGLE_TOKEN_JSON
@@ -21,5 +24,16 @@ services:
       - key: WEBHOOK_API_KEY
         sync: false
       - key: SIGNING_SECRET
+        sync: false
+      # Signing secret: SIGNING_SECRET is the primary value. hermes_link_generator.js uses
+      # HERMES_SIGNING_SECRET || SIGNING_SECRET, so SIGNING_SECRET alone is sufficient.
+      # HERMES_SIGNING_SECRET is an optional override that takes precedence when defined.
+      - key: HERMES_SIGNING_SECRET
+        sync: false
+      # APP_ORIGIN must equal the production frontend origin exactly
+      # (https://maintenance-form.onrender.com, no trailing slash). Without it, requireOrigin
+      # falls back to ALLOWED_ORIGINS (localhost/ngrok defaults) and rejects the production
+      # frontend with 403 'Origin not allowed' on all state-changing APIs.
+      - key: APP_ORIGIN
         sync: false
     healthCheckPath: /health
