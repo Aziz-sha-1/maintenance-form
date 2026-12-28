@@ -429,6 +429,11 @@ async function downloadDriveMedia(id, outputPath) {
 // ---- Shared state ----
 
 async function resolveFolderPath(folderPath) {
+  if (typeof folderPath === 'object' && folderPath !== null) {
+    if (folderPath.folderId) return folderPath.folderId;
+    folderPath = folderPath.folderPath || '';
+  }
+  if (typeof folderPath !== 'string') return null;
   const segs = folderPath.split('/').filter(Boolean);
   if (!segs.length) return null;
   let parentId = await getRootFolderId();
