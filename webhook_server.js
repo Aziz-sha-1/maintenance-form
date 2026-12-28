@@ -777,8 +777,13 @@ function createApp(dependencies = {}) {
         const fallbackKey = `metadata_${i}`;
         let metadata = {};
         const raw = parsed.fields[metadataKey] ?? parsed.fields[fallbackKey];
-        if (raw) metadata = JSON.parse(raw);
+        if (raw) {
+          try { metadata = JSON.parse(raw); } catch {}
+        }
         else if (aggregateMetadata[i] && typeof aggregateMetadata[i] === 'object') metadata = aggregateMetadata[i];
+        if (!metadata.taskId && req.session && req.session.taskId) {
+          metadata.taskId = req.session.taskId;
+        }
         return { filePath: file.filepath, fileName: descriptiveMediaName(metadata, file.originalFilename, file.mimetype, i + 1), metadata };
       });
       if (!infos.length) throw new Error('At least one file is required');
