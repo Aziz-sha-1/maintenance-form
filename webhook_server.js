@@ -44,10 +44,9 @@ const csrfTokens = new Map();
 // Populated server-side (Code.gs posts task data via x-api-key; never in token or URL).
 // Technician retrieves via authenticated GET /api/task-data after session exchange.
 const taskDataStore = new Map();
-const TASK_DATA_FILE = path.join(HERMES_HOME, 'task_data_store.json');
+const TASK_DATA_FILE = path.join(__dirname, 'task_data_store.json');
 function saveTaskDataStore() {
   try {
-    fs.mkdirSync(HERMES_HOME, { recursive: true });
     const obj = Object.fromEntries(taskDataStore.entries());
     fs.writeFileSync(TASK_DATA_FILE, JSON.stringify(obj, null, 2), 'utf8');
   } catch (e) {
