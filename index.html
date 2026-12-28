@@ -1210,7 +1210,7 @@
       console.log('[Drive Restore] syncSharedStateFromDrive called, IS_OFFLINE:', IS_OFFLINE, 'driveFolderPath:', driveFolderPath);
       if (IS_OFFLINE || !driveFolderPath) { console.warn('[Drive Restore] Skipped: IS_OFFLINE:', IS_OFFLINE, 'driveFolderPath:', driveFolderPath); return { success: false, reason: 'unavailable' }; }
       try {
-        const requestBody = { folderPath: driveFolderPath };
+        const requestBody = { folderPath: driveFolderPath, taskIds: CONFIG.taskIds };
         const res = await fetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) }));
         console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
         if (!res.ok) {

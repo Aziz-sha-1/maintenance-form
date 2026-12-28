@@ -415,6 +415,9 @@ function requireTaskAccess(req, res, next) {
     taskIds = body.taskIds.map(String);
   } else if (body.taskId) {
     taskIds = [String(body.taskId)];
+  } else if (req.session.taskId) {
+    taskIds = [String(req.session.taskId)];
+    body.taskIds = taskIds;
   }
 
   // Reject missing or empty taskIds
