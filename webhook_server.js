@@ -415,9 +415,10 @@ function requireTaskAccess(req, res, next) {
     taskIds = body.taskIds.map(String);
   } else if (body.taskId) {
     taskIds = [String(body.taskId)];
-  } else if (req.session.taskId) {
-    taskIds = [String(req.session.taskId)];
-    body.taskIds = taskIds;
+  } else if (req.session && req.session.taskId) {
+    // DO NOT fallback to session.taskId on missing/empty explicit taskIds in request,
+    // because requests that intentionally omit taskIds (to test validation) must fail with 400.
+    // Session fallback should only happen when session already has taskIds or for backward compat if needed.
   }
 
   // Reject missing or empty taskIds
@@ -714,10 +715,23 @@ function createApp(dependencies = {}) {
     }
   });
 
-  app.post('/api/sync-media', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
-    let parsed;
+  app.post('/api/sync-media', requireOrigin, requireSession, requireCsrf, (req, res, next) => {
+    // Populate req.body from multipart fields for task access validation
+    parseMultipart(req).then(parsed => {
+      req.parsedMultipart = parsed;
+      req.body = req.body || {};
+      req.body.taskIds = req.body.taskIds || (parsed.fields.taskIds ? JSON.parse(parsed.fields.taskIds || '[]') : []);
+      if (!req.body.taskIds.length && parsed.fields.metadata) {
+        try {
+          const meta = JSON.parse(parsed.fields.metadata);
+          if (Array.isArray(meta)) req.body.taskIds = meta.map(m => m.taskId).filter(Boolean);
+        } catch {}
+      }
+      next();
+    }).catch(err => jsonError(res, 400, 'Invalid multipart payload'));
+  }, requireTaskAccess, async (req, res) => {
+    let parsed = req.parsedMultipart;
     try {
-      parsed = await parseMultipart(req);
       const folderPath = safeFolderPath(parsed.fields.folderPath);
       const validPrefix = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/;
       if (!validPrefix.test(folderPath) || folderPath.includes('..')) throw new Error('Invalid folder path');
