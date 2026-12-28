@@ -2890,7 +2890,10 @@
         const formData = new FormData();
         formData.append('folderPath', folderPath);
         formData.append('tripNumber', tripNumber);
-        const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\D/g, ''))));
+        const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\D/g, '')))).filter(id => /^\d{7,8}$/.test(id));
+        if (taskIds.length === 0 && CONFIG.taskIds && CONFIG.taskIds.length > 0) {
+          taskIds.push(...CONFIG.taskIds);
+        }
         formData.append('taskIds', JSON.stringify(taskIds));
         group.items.forEach((item, i) => {
           formData.append(`file_${i}`, item.file, buildMediaFileName(item.taskId, item.type, i + 1, item.file));
