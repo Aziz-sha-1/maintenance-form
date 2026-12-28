@@ -1306,7 +1306,7 @@
       updateSyncIndicator('syncing', 'Saving to Drive…');
       try {
         console.log('[Drive Save] POST /api/form-state/write with folderPath:', driveFolderPath);
-        const requestBody = { folderPath: driveFolderPath, state, expectedModifiedTime: sharedStateModifiedTime };
+        const requestBody = { folderPath: driveFolderPath, taskIds: CONFIG.taskIds, state, expectedModifiedTime: sharedStateModifiedTime };
         const csrfToken = readCookie(CSRF_COOKIE_NAME);
         const headers = { 'Content-Type': 'application/json' };
         if (csrfToken) headers['x-csrf-token'] = csrfToken;
