@@ -720,13 +720,27 @@ function createApp(dependencies = {}) {
     parseMultipart(req).then(parsed => {
       req.parsedMultipart = parsed;
       req.body = req.body || {};
-      req.body.taskIds = req.body.taskIds || (parsed.fields.taskIds ? JSON.parse(parsed.fields.taskIds || '[]') : []);
-      if (!req.body.taskIds.length && parsed.fields.metadata) {
+      let tIds = [];
+      if (parsed.fields.taskIds) {
+        try {
+          const parsedVal = JSON.parse(parsed.fields.taskIds);
+          if (Array.isArray(parsedVal)) tIds = parsedVal;
+          else if (typeof parsedVal === 'string' || typeof parsedVal === 'number') tIds = [parsedVal];
+        } catch {
+          tIds = [parsed.fields.taskIds];
+        }
+      }
+      if (!tIds.length && parsed.fields.metadata) {
         try {
           const meta = JSON.parse(parsed.fields.metadata);
-          if (Array.isArray(meta)) req.body.taskIds = meta.map(m => m.taskId).filter(Boolean);
+          if (Array.isArray(meta)) tIds = meta.map(m => m.taskId).filter(Boolean);
+          else if (meta && meta.taskId) tIds = [meta.taskId];
         } catch {}
       }
+      if (!tIds.length && req.session && req.session.taskId) {
+        tIds = [req.session.taskId];
+      }
+      req.body.taskIds = tIds;
       next();
     }).catch(err => jsonError(res, 400, 'Invalid multipart payload'));
   }, requireTaskAccess, async (req, res) => {
