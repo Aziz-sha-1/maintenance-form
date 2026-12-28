@@ -393,10 +393,29 @@ function rateLimit(req, res, next) {
 function requireSession(req, res, next) {
   const cookies = parseCookies(req);
   const sessionId = cookies[SESSION_COOKIE_NAME];
-  const session = getSession(sessionId);
+  let session = getSession(sessionId);
+
+  if (!session) {
+    // Fallback: accept signed token directly in request body for stateless
+    // clients (e.g. incognito mode without persistent cookies/localStorage).
+    const bodyToken = req.body && req.body.token;
+    if (bodyToken) {
+      const payload = verifySignedToken(bodyToken);
+      if (payload) {
+        const { sessionId: newSid, csrfToken, expiresAt } = createSession(
+          payload.taskId, payload.techId, payload.propertyId, payload.formData
+        );
+        res.cookie(SESSION_COOKIE_NAME, newSid, { path: '/', maxAge: Math.floor(SESSION_TTL_MS / 1000), httpOnly: true, secure: true, sameSite: 'strict' });
+        res.cookie(CSRF_COOKIE_NAME, csrfToken, { path: '/', maxAge: Math.floor(SESSION_TTL_MS / 1000), httpOnly: false, secure: true, sameSite: 'strict' });
+        session = getSession(newSid);
+        req.csrfToken = csrfToken;
+      }
+    }
+  }
+
   if (!session) return jsonError(res, 401, 'Invalid or expired session');
   req.session = session;
-  req.csrfToken = csrfTokens.get(session.sessionId);
+  req.csrfToken = req.csrfToken || csrfTokens.get(session.sessionId);
   next();
 }
 
