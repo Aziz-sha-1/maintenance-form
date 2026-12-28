@@ -703,7 +703,7 @@ function createApp(dependencies = {}) {
       const rawUnit = body.unit || req.session.formData?.unitNumber || '101';
       const property = safeSegment(String(rawProp), 'property');
       const unit = safeSegment(String(rawUnit), 'unit');
-      const date = safeDate(body.date);
+      const date = safeDate(body.date || new Date().toISOString().split('T')[0]);
       const result = await ensureDriveFolder(property, unit, date, taskIds);
       if (!result.success) {
         return res.status(502).json({ success: false, error: result.error, classification: result.classification });
