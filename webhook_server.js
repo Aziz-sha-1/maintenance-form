@@ -620,7 +620,7 @@ function createApp(dependencies = {}) {
       res.cookie(CSRF_COOKIE_NAME, csrfToken, {
         path: '/', maxAge, httpOnly: false, secure: true, sameSite: 'strict'
       });
-      res.json({ success: true, expiresAt, taskId: payload.taskId, techId: payload.techId });
+      res.json({ success: true, expiresAt, taskId: payload.taskId, techId: payload.techId, formData: payload.formData });
     } catch (e) {
       jsonError(res, 400, e.message);
     }
@@ -695,8 +695,10 @@ function createApp(dependencies = {}) {
       }
       // Do not trust arbitrary property/unit/techId from the browser for authorization;
       // they are accepted only as metadata for folder naming.
-      const property = safeSegment(String(body.property ?? ''), 'property');
-      const unit = safeSegment(String(body.unit ?? ''), 'unit');
+      const rawProp = body.property || req.session.formData?.propertyName || 'Lee Road Apartments';
+      const rawUnit = body.unit || req.session.formData?.unitNumber || '101';
+      const property = safeSegment(String(rawProp), 'property');
+      const unit = safeSegment(String(rawUnit), 'unit');
       const date = safeDate(body.date);
       const result = await ensureDriveFolder(property, unit, date, taskIds);
       if (!result.success) {
