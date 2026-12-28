@@ -820,13 +820,13 @@
           if (data.formData.unitNumber) CONFIG.unitNumber = data.formData.unitNumber;
           if (data.formData.techName) CONFIG.techName = data.formData.techName;
         }
-        // Remove token (and signature/expiration) from URL without reload
-        const cleanParams = new URLSearchParams(window.location.search);
-        cleanParams.delete('token');
-        cleanParams.delete('sig');
-        cleanParams.delete('exp');
-        const cleanUrl = window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : '');
-        window.history.replaceState({}, document.title, cleanUrl);
+        // Keep token in URL for session persistence & debugging if needed
+        // const cleanParams = new URLSearchParams(window.location.search);
+        // cleanParams.delete('token');
+        // cleanParams.delete('sig');
+        // cleanParams.delete('exp');
+        // const cleanUrl = window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : '');
+        // window.history.replaceState({}, document.title, cleanUrl);
         return true;
       } catch (e) {
         console.error('Signed token exchange failed:', e.message);
