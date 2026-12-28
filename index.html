@@ -812,6 +812,9 @@
           throw new Error(body.error || `Session exchange failed HTTP ${res.status}`);
         }
         const data = await res.json();
+        if (data.taskId && Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(data.taskId)) {
+          CONFIG.taskIds.push(data.taskId);
+        }
         // Remove token (and signature/expiration) from URL without reload
         const cleanParams = new URLSearchParams(window.location.search);
         cleanParams.delete('token');
@@ -846,6 +849,9 @@
           throw new Error(body.error || `fetchTaskData failed HTTP ${res.status}`);
         }
         const data = await res.json();
+        if (data.taskId && Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(data.taskId)) {
+          CONFIG.taskIds.push(data.taskId);
+        }
         CONFIG.address = data.address || '';
         CONFIG.importantNotes = data.importantNotes || '';
         CONFIG.accessInfo = data.accessInfo || '';

@@ -44,6 +44,30 @@ const csrfTokens = new Map();
 // Populated server-side (Code.gs posts task data via x-api-key; never in token or URL).
 // Technician retrieves via authenticated GET /api/task-data after session exchange.
 const taskDataStore = new Map();
+const TASK_DATA_FILE = path.join(HERMES_HOME, 'task_data_store.json');
+function saveTaskDataStore() {
+  try {
+    fs.mkdirSync(HERMES_HOME, { recursive: true });
+    const obj = Object.fromEntries(taskDataStore.entries());
+    fs.writeFileSync(TASK_DATA_FILE, JSON.stringify(obj, null, 2), 'utf8');
+  } catch (e) {
+    console.error('Failed to save task data store:', e);
+  }
+}
+function loadTaskDataStore() {
+  try {
+    if (fs.existsSync(TASK_DATA_FILE)) {
+      const content = fs.readFileSync(TASK_DATA_FILE, 'utf8');
+      const obj = JSON.parse(content);
+      for (const [k, v] of Object.entries(obj)) {
+        taskDataStore.set(k, v);
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load task data store:', e);
+  }
+}
+loadTaskDataStore();
 
 // In-memory rate limiter: ip -> { count, resetAt }
 const rateLimitMap = new Map();
@@ -618,6 +642,7 @@ function createApp(dependencies = {}) {
         accessInfo: String(accessInfo || ''),
         updatedAt: nowMs()
       });
+      saveTaskDataStore();
       res.json({ success: true, taskId: String(taskId) });
     } catch (e) {
       jsonError(res, 400, e.message);
