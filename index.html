@@ -2890,6 +2890,7 @@
         const formData = new FormData();
         formData.append('folderPath', folderPath);
         formData.append('tripNumber', tripNumber);
+        formData.append('taskIds', JSON.stringify(Array.from(new Set(group.items.map(i => String(i.taskId))))));
         group.items.forEach((item, i) => {
           formData.append(`file_${i}`, item.file, buildMediaFileName(item.taskId, item.type, i + 1, item.file));
           const uploadMetadata = { ...item.metadata };
