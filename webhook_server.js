@@ -740,7 +740,7 @@ function createApp(dependencies = {}) {
       if (!tIds.length && req.session && req.session.taskId) {
         tIds = [req.session.taskId];
       }
-      req.body.taskIds = tIds;
+      req.body.taskIds = tIds.map(id => String(id)).filter(id => /^\d{7,8}$/.test(id));
       next();
     }).catch(err => jsonError(res, 400, 'Invalid multipart payload'));
   }, requireTaskAccess, async (req, res) => {
