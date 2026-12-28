@@ -1555,23 +1555,43 @@
       try {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 60000);
-        const res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
+        let res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             property: CONFIG.propertyName,
             unit: CONFIG.unitNumber,
             date: new Date().toISOString().split('T')[0],
-            taskIds: CONFIG.taskIds
+            taskIds: CONFIG.taskIds,
+            token: signedToken
           }),
           signal: controller.signal
         }));
         clearTimeout(timeout);
         console.log('[Drive Folder] /ensure-folder response status:', res.status, 'ok:', res.ok);
+        if (res.status === 401) {
+          const exchanged = await exchangeSignedToken();
+          if (exchanged) {
+            res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                property: CONFIG.propertyName,
+                unit: CONFIG.unitNumber,
+                date: new Date().toISOString().split('T')[0],
+                taskIds: CONFIG.taskIds,
+                token: signedToken
+              }),
+              signal: controller.signal
+            }));
+            clearTimeout(timeout);
+            console.log('[Drive Folder] /ensure-folder retry status:', res.status, 'ok:', res.ok);
+          }
+        }
         if (!res.ok) throw new Error(`Folder server returned HTTP ${res.status}`);
         const data = await res.json();
         console.log('[Drive Folder] /ensure-folder response data:', JSON.stringify(data));
-        if (!data || data.success !== true || !data.folderPath)        throw new Error(data?.error || t('Drive folder was not created'));
+        if (!data || data.success !== true || !data.folderPath) throw new Error(data?.error || t('Drive folder was not created'));
         driveFolderPath = data.folderPath;
         tripNumber = Number(data.tripNumber) || 1;
         folderCreatedAt = new Date().toISOString();
