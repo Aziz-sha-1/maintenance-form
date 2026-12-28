@@ -1307,7 +1307,10 @@
       try {
         console.log('[Drive Save] POST /api/form-state/write with folderPath:', driveFolderPath);
         const requestBody = { folderPath: driveFolderPath, state, expectedModifiedTime: sharedStateModifiedTime };
-        const res = await fetch('/api/form-state/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) });
+        const csrfToken = readCookie(CSRF_COOKIE_NAME);
+        const headers = { 'Content-Type': 'application/json' };
+        if (csrfToken) headers['x-csrf-token'] = csrfToken;
+        const res = await fetch('/api/form-state/write', { method: 'POST', headers, body: JSON.stringify(requestBody) });
         console.log('[Drive Save] Response status:', res.status, 'ok:', res.ok);
         if (res.status === 409) {
           sharedStateWriteRetries++;
