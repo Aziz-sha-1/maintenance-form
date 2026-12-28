@@ -737,10 +737,25 @@ function createApp(dependencies = {}) {
           else if (meta && meta.taskId) tIds = [meta.taskId];
         } catch {}
       }
+      // Also check files metadata in parsed
+      if (!tIds.length && parsed.files) {
+        for (let i = 0; i < parsed.files.length; i++) {
+          const raw = parsed.fields[`metadata_${parsed.files[i].fieldname}`] ?? parsed.fields[`metadata_${i}`];
+          if (raw) {
+            try {
+              const m = JSON.parse(raw);
+              if (m.taskId) tIds.push(m.taskId);
+            } catch {}
+          }
+        }
+      }
       if (!tIds.length && req.session && req.session.taskId) {
         tIds = [req.session.taskId];
       }
-      req.body.taskIds = tIds.map(id => String(id)).filter(id => /^\d{7,8}$/.test(id));
+      req.body.taskIds = tIds.map(id => String(id).replace(/\D/g, '')).filter(id => /^\d{7,8}$/.test(id));
+      if (!req.body.taskIds.length && req.session && req.session.taskId) {
+        req.body.taskIds = [req.session.taskId];
+      }
       next();
     }).catch(err => jsonError(res, 400, 'Invalid multipart payload'));
   }, requireTaskAccess, async (req, res) => {
