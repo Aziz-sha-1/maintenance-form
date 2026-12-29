@@ -3125,23 +3125,36 @@
     });
 
     // ===== PDF GENERATION =====
+    // Auto-load jsPDF on startup
+    window.addEventListener('DOMContentLoaded', () => { loadJsPDF().catch(() => {}); });
+
     async function loadJsPDF() {
-      if (typeof window.jspdf !== 'undefined') {
+      if (typeof window.jspdf !== 'undefined' && window.jspdf.jsPDF) {
         window.jsPDF = window.jspdf.jsPDF;
-        return;
+        return window.jsPDF;
+      }
+      if (window.jsPDF && typeof window.jsPDF === 'function') {
+        return window.jsPDF;
       }
       try {
         await Promise.race([
           new Promise((resolve, reject) => {
             const s = document.createElement('script');
             s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
-            s.onload = resolve;
+            s.onload = () => {
+              if (window.jspdf && window.jspdf.jsPDF) {
+                window.jsPDF = window.jspdf.jsPDF;
+                resolve(window.jsPDF);
+              } else {
+                reject(new Error('jspdf.jsPDF not found after load'));
+              }
+            };
             s.onerror = reject;
             document.head.appendChild(s);
           }),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('jsPDF load timeout')), 8000))
+          new Promise((_, reject) => setTimeout(() => reject(new Error('jsPDF load timeout')), 10000))
         ]);
-        window.jsPDF = window.jspdf.jsPDF;
+        return window.jsPDF;
       } catch (e) {
         const err = new Error('jsPDF failed to load — PDF generation unavailable: ' + e.message);
         console.error(err.message);
@@ -3155,7 +3168,7 @@
     }
 
     async function generatePDF() {
-      try { await loadJsPDF(); } catch(e) {}
+      await loadJsPDF();
       const { jsPDF } = window;
       if (!jsPDF || typeof jsPDF !== 'function') {
         const err = new Error('jsPDF not available — PDF generation failed');
