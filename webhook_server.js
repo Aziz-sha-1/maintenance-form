@@ -590,7 +590,13 @@ function cleanup(files) { for (const f of files || []) { try { fs.unlinkSync(f.f
 function createApp(dependencies = {}) {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.static(__dirname));
+  // Serve only the public frontend (index.html) and the js asset directory.
+  // Do NOT expose the whole project directory: task_data_store.json (gate codes,
+  // lockbox info), notes_and_rules.md (secrets), source files, and .bak files
+  // must never be reachable over HTTP.
+  app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+  app.use(express.static(path.join(__dirname)));
+  app.use('/js', express.static(path.join(__dirname, 'js')));
 
   // CORS
   app.use((req, res, next) => {
