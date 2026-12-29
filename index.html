@@ -671,9 +671,19 @@
       const cacheKey = `${sourceLang}|${targetLang}|${text}`;
       if (generalTranslationCache.has(cacheKey)) return generalTranslationCache.get(cacheKey);
       try {
+        // Ensure session cookies exist so requireCsrf can validate the x-csrf-token header
+        try {
+          await exchangeSignedToken();
+        } catch (e) {
+          console.warn('Translation: session exchange skipped:', e.message);
+        }
         const resp = await fetch(CONFIG.webhookUrl.replace(/\/+$/, '') + '/api/translate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(readCookie(CSRF_COOKIE_NAME) ? { 'x-csrf-token': readCookie(CSRF_COOKIE_NAME) } : {})
+          },
           body: JSON.stringify({ text, targetLang, sourceLang })
         });
         if (resp.ok) {
@@ -1741,6 +1751,12 @@
       const key = media?.tempId || media?.driveFileId;
       if (!media || !key || !media.driveFileId || !imageLike(media) || driveOriginalUrls.has(key)) return;
       const headers = { 'Content-Type': 'application/json' };
+      // Ensure session cookies exist so requireCsrf can validate
+      try {
+        await exchangeSignedToken();
+      } catch (e) {
+        console.warn('ensureOriginalMedia: session exchange skipped:', e.message);
+      }
       const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-image.jpg' }) }));
       if (!response.ok) throw new Error(`Media download returned HTTP ${response.status}`);
       const blob = await response.blob();
@@ -1967,6 +1983,12 @@
       removeQueuedUpload(unitPhoto.tempId);
       if (unitPhoto.driveFileId) {
         try {
+          // Ensure session cookies exist so requireCsrf can validate
+          try {
+            await exchangeSignedToken();
+          } catch (e) {
+            console.warn('deleteUnitPhoto: session exchange skipped:', e.message);
+          }
           await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2688,6 +2710,12 @@
       removeQueuedUpload(tempId);
       if (media.driveFileId) {
         try {
+          // Ensure session cookies exist so requireCsrf can validate
+          try {
+            await exchangeSignedToken();
+          } catch (e) {
+            console.warn('deleteTaskMedia: session exchange skipped:', e.message);
+          }
           await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -3078,9 +3106,19 @@
       try { localStorage.setItem(STATUS_RETRY_KEY, JSON.stringify(queue.slice(-50))); } catch (_) {}
     }
     async function postStatus(body) {
+      // Ensure session cookies exist so requireCsrf can validate
+      try {
+        await exchangeSignedToken();
+      } catch (e) {
+        console.warn('postStatus: session exchange skipped:', e.message);
+      }
+      const csrfToken = readCookie(CSRF_COOKIE_NAME);
+      const headers = { 'Content-Type': 'application/json' };
+      if (csrfToken) headers['x-csrf-token'] = csrfToken;
       const response = await fetch(CONFIG.statusUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify(body)
       });
       if (!response.ok) throw new Error(`Status notification HTTP ${response.status}`);
