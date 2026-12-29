@@ -2983,11 +2983,11 @@
           renderUnitPhotoPreview();
         } else if (item.taskId && taskStates[item.taskId] && item.type === 'issue') {
           const media = taskStates[item.taskId].issueMedia.find(m => m.tempId === item.metadata.tempId);
-          if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; }
+          if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; media.dataUrl = null; media.thumbDataUrl = null; }
           renderTaskMedia(item.taskId, 'issue', taskStates[item.taskId].issueMedia);
         } else if (item.taskId && taskStates[item.taskId] && item.type === 'work') {
           const media = taskStates[item.taskId].workMedia.find(m => m.tempId === item.metadata.tempId);
-          if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; }
+          if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; media.dataUrl = null; media.thumbDataUrl = null; }
           renderTaskMedia(item.taskId, 'work', taskStates[item.taskId].workMedia);
         }
         // Fetch the Drive original so the synced image displays in the form
