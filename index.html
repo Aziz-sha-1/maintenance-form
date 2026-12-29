@@ -1350,6 +1350,16 @@
       try {
         console.log('[Drive Save] POST /api/form-state/write with folderPath:', driveFolderPath);
         const requestBody = { folderPath: driveFolderPath, taskIds: CONFIG.taskIds, state, expectedModifiedTime: sharedStateModifiedTime };
+
+        // Ensure session is established before writing so requireCsrf can validate
+        // the x-csrf-token header against the mf_csrf cookie (cookies set by the
+        // session exchange are only available on subsequent requests).
+        try {
+          await exchangeSignedToken();
+        } catch (e) {
+          console.warn('[Drive Save] Session exchange skipped:', e.message);
+        }
+
         let res = await fetchFormStateWrite(requestBody);
         if (res.status === 401) {
           console.log('[Drive Save] Got 401 — re-exchanging token and retrying');
