@@ -2971,8 +2971,17 @@
         let data = null;
         try {
           const csrfToken = readCookie(CSRF_COOKIE_NAME);
+          // Ensure session is established before uploading (sets mf_session cookie)
+          // Required because requireSession middleware runs before multipart parsing,
+          // so the token-in-body fallback won't work for multipart requests.
+          try {
+            await exchangeSignedToken();
+          } catch (e) {
+            console.warn('Session exchange skipped for media upload:', e.message);
+          }
           const res = await fetch(CONFIG.syncUrl, {
             method: 'POST',
+            credentials: 'include',
             body: formData,
             headers: csrfToken ? { 'x-csrf-token': csrfToken } : {}
           });
