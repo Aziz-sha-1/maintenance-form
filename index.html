@@ -3877,7 +3877,8 @@
         const res = await fetch(CONFIG.webhookUrl, {
           method: 'POST',
           headers,
-          body: JSON.stringify(body)
+          credentials: 'include',
+          body: JSON.stringify({ ...body, token: signedToken || '' })
         });
 
         const data = await res.json().catch(() => ({}));
