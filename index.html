@@ -3155,6 +3155,7 @@
     }
 
     async function generatePDF() {
+      try { await loadJsPDF(); } catch(e) {}
       const { jsPDF } = window;
       if (!jsPDF || typeof jsPDF !== 'function') {
         const err = new Error('jsPDF not available — PDF generation failed');
