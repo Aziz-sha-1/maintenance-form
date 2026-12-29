@@ -3851,6 +3851,14 @@
       btn.textContent = t('Generating PDF…');
 
       try {
+        // Ensure session is established (exchanges signed token for session cookies)
+        // Required so requireCsrf can validate the x-csrf-token header
+        try {
+          await exchangeSignedToken();
+        } catch (e) {
+          console.warn('Session exchange skipped (session may already exist):', e.message);
+        }
+
         const pdfDataUri = await generatePDF();
         if (!pdfDataUri) throw new Error('PDF generation failed');
 
