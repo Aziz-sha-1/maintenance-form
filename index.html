@@ -728,16 +728,23 @@
         saveState();
       }, SAVE_DEBOUNCE_MS);
     }
-    function flushSaveState() {
+    async function flushSaveState() {
       if (saveStateDebounceTimer) {
         clearTimeout(saveStateDebounceTimer);
         saveStateDebounceTimer = null;
-        saveState();
+      }
+      await saveState();
+      // Force immediate Drive write on unload (bypass 500ms debounce timer)
+      clearTimeout(sharedWriteTimer);
+      sharedWriteTimer = null;
+      if (sharedStateDirty && sharedStateReady && driveFolderPath && !sharedStateWriteInFlight) {
+        sharedStateWriteInFlight = true;
+        await writeSharedStateSnapshot();
       }
     }
 
     // Flush pending debounced save on page unload
-    window.addEventListener('beforeunload', flushSaveState);
+    window.addEventListener('beforeunload', async (e) => { await flushSaveState(); });
 
     // Diagnostic panel
     let diagnosticCount = 0;
