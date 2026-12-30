@@ -1902,9 +1902,25 @@
       const media = previewMediaGroup[index];
       if (!media) return;
       const preview = document.getElementById('mediaPreviewImage');
+      const previewVideo = document.getElementById('mediaPreviewVideo');
       const counter = document.getElementById('mediaPreviewCounter');
       const key = media.tempId || media.driveFileId;
-      preview.src = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : '');
+      const isVideo = (media?.type || '').startsWith('video/') || /\.(mp4|webm|ogg|mov|avi)$/i.test(media?.fileName || '');
+
+      // Pause any playing video before switching
+      if (previewVideo) { previewVideo.pause(); previewVideo.src = ''; previewVideo.style.display = 'none'; }
+      preview.style.display = 'none';
+
+      if (isVideo) {
+        previewVideo.style.display = 'block';
+        previewVideo.src = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : '');
+        previewVideo.load();
+        preview.alt = '';
+      } else {
+        preview.style.display = 'block';
+        preview.src = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : '');
+        preview.alt = 'Enlarged photo preview';
+      }
       updatePreviewCounter(counter);
       updatePreviewNav();
     }
