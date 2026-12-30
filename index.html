@@ -347,7 +347,8 @@
   <div class="media-preview-modal hidden" id="mediaPreviewModal" role="dialog" aria-modal="true" aria-label="Photo preview" onclick="if (event.target === this) closeMediaPreview()">
     <button class="media-preview-close" type="button" aria-label="Close photo preview" onclick="closeMediaPreview()">×</button>
     <button id="mediaPreviewPrev" class="media-preview-nav media-preview-prev" onclick="previewPrev()">‹</button>
-    <img id="mediaPreviewImage" class="media-preview-image" src="" alt="Preview" />
+    <img id="mediaPreviewImage" class="media-preview-image" src="" alt="Preview" style="display:none" />
+    <video id="mediaPreviewVideo" class="media-preview-video" src="" controls playsinline style="display:none" poster=""></video>
     <button id="mediaPreviewNext" class="media-preview-nav media-preview-next" onclick="previewNext()">›</button>
     <div class="media-preview-counter" id="mediaPreviewCounter"></div>
   </div>
@@ -1777,7 +1778,9 @@
     }
     async function ensureOriginalMedia(media) {
       const key = media?.tempId || media?.driveFileId;
-      if (!media || !key || !media.driveFileId || !imageLike(media) || driveOriginalUrls.has(key)) return;
+      if (!media || !key || !media.driveFileId || driveOriginalUrls.has(key)) return;
+      const isVideo = /^video\\//i.test(media?.type || '') || /\\.(mp4|webm|ogg|mov|avi)$/i.test(media?.fileName || '');
+      if (!isVideo && !imageLike(media)) return;
       const headers = { 'Content-Type': 'application/json' };
       // Ensure session cookies exist so requireCsrf can validate
       try {
@@ -1785,10 +1788,11 @@
       } catch (e) {
         console.warn('ensureOriginalMedia: session exchange skipped:', e.message);
       }
-      const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-image.jpg' }) }));
+      const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-media' }) }));
       if (!response.ok) throw new Error(`Media download returned HTTP ${response.status}`);
       const blob = await response.blob();
-      if (!blob.type.startsWith('image/')) throw new Error(`Drive returned non-image content (${blob.type || 'unknown type'})`);
+      if (!isVideo && !blob.type.startsWith('image/')) throw new Error(`Drive returned non-image content (${blob.type || 'unknown type'})`);
+      if (isVideo && !blob.type.startsWith('video/')) throw new Error(`Drive returned non-video content (${blob.type || 'unknown type'})`);
       driveOriginalUrls.set(key, URL.createObjectURL(blob));
     }
     async function hydrateRestoredMedia() {
@@ -1800,11 +1804,12 @@
     async function openMediaPreview(img) {
       const modal = document.getElementById('mediaPreviewModal');
       const preview = document.getElementById('mediaPreviewImage');
+      const previewVideo = document.getElementById('mediaPreviewVideo');
       const counter = document.getElementById('mediaPreviewCounter');
-      if (!modal || !preview || !img?.src) return;
+      if (!modal || !preview || !previewVideo || !img?.src) return;
       releasePreviewObjectUrl();
 
-      // Build the media group: all photos in the same field (unit, issue, or work)
+      // Build the media group: all photos/videos in the same field (unit, issue, or work)
       const tempId = img.closest('[data-temp-id]')?.dataset.tempId;
       let media = unitPhoto?.tempId === tempId ? unitPhoto : null;
       let group = null;
@@ -1815,7 +1820,7 @@
           if (found) {
             media = found;
             group = mediaGrid && typeof mediaGrid.querySelectorAll === 'function'
-              ? [...mediaGrid.querySelectorAll('img')].map(el => {
+              ? [...mediaGrid.querySelectorAll('img, video')].map(el => {
                 const tid = el.closest('[data-temp-id]')?.dataset.tempId;
                 return [...(task.issueMedia || []), ...(task.workMedia || [])].find(m => m.tempId === tid);
               }).filter(Boolean)
@@ -1825,6 +1830,9 @@
         }
       }
       if (!media) return;
+
+      // Detect video type
+      const isVideo = /^video\\//i.test(media?.type || '') || /\\.(mp4|webm|ogg|mov|avi)$/i.test(media?.fileName || '');
 
       // Unit photo: single-item group
       if (unitPhoto?.tempId === tempId) {
@@ -1839,15 +1847,24 @@
       }
 
       try { await ensureOriginalMedia(media); }
-      catch (error) { console.warn('Could not restore original Drive image:', error); }
+      catch (error) { console.warn('Could not restore original Drive media:', error); }
 
       const key = media.tempId || media.driveFileId;
-      if (driveOriginalUrls.has(key)) {
-        previewObjectUrl = driveOriginalUrls.get(key);
-        img.src = previewObjectUrl;
+      const mediaUrl = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : (isVideo ? previewVideo.currentSrc || previewVideo.src : preview.currentSrc || preview.src));
+
+      // Show video or image element based on type
+      if (isVideo) {
+        preview.style.display = 'none';
+        previewVideo.style.display = 'block';
+        previewVideo.src = mediaUrl;
+        previewVideo.load();
+        preview.alt = '';
+      } else {
+        previewVideo.style.display = 'none';
+        preview.style.display = 'block';
+        preview.src = mediaUrl;
+        preview.alt = img.alt ? `${img.alt} enlarged` : 'Enlarged photo preview';
       }
-      preview.src = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : img.currentSrc || img.src);
-      preview.alt = img.alt ? `${img.alt} enlarged` : 'Enlarged photo preview';
       updatePreviewCounter(counter);
       updatePreviewNav();
       modal.classList.remove('hidden');
@@ -1903,9 +1920,14 @@
     function closeMediaPreview() {
       const modal = document.getElementById('mediaPreviewModal');
       const preview = document.getElementById('mediaPreviewImage');
-      if (!modal || !preview) return;
+      const previewVideo = document.getElementById('mediaPreviewVideo');
+      if (!modal || !preview || !previewVideo) return;
       modal.classList.add('hidden');
       preview.removeAttribute('src');
+      preview.style.display = 'none';
+      previewVideo.pause();
+      previewVideo.removeAttribute('src');
+      previewVideo.style.display = 'none';
       releasePreviewObjectUrl();
       document.body.style.overflow = '';
     }
