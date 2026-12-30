@@ -184,7 +184,8 @@
     .camera-flash.flash { animation:cameraFlash 200ms ease-out; }
     @keyframes cameraFlash { 0%{opacity:1} 100%{opacity:0} }
     .media-preview-modal { position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.86); }
-    .media-preview-image { display: block; max-width: 100%; max-height: calc(100vh - 32px); object-fit: contain; border-radius: 10px; }
+    .media-preview-image,
+    .media-preview-video { display: block; max-width: 100%; max-height: calc(100vh - 32px); object-fit: contain; border-radius: 10px; }
     .media-preview-close { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,.65); color: white; font-size: 30px; line-height: 1; cursor: pointer; }
     .media-preview-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,.65); color: white; font-size: 28px; line-height: 1; cursor: pointer; z-index: 10; }
     .media-preview-prev { left: 12px; }
