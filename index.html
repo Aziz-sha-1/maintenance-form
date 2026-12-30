@@ -1449,11 +1449,24 @@
           return false;
         }
       };
-      if (!db) return restoreLocal();
+      const restoreFromDrive = async () => {
+        try {
+          await exchangeSignedToken();
+          const result = await syncSharedStateFromDrive();
+          return result.success && result.found;
+        } catch (e) {
+          console.warn('Could not restore from Drive:', e);
+          return false;
+        }
+      };
+      if (!db) {
+        if (restoreLocal()) return true;
+        return restoreFromDrive();
+      }
       return new Promise(resolve => {
         let settled = false;
         const finish = value => { if (!settled) { settled = true; clearTimeout(timeout); resolve(value); } };
-        const timeout = setTimeout(() => { db = null; finish(restoreLocal()); }, 4000);
+        const timeout = setTimeout(() => { db = null; finish(restoreLocal() ? true : restoreFromDrive()); }, 4000);
         try {
           const tx = db.transaction(STORE_NAME, 'readonly');
           const req = tx.objectStore(STORE_NAME).get(FORM_STATE_KEY);
