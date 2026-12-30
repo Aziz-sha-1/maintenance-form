@@ -1779,7 +1779,7 @@
     async function ensureOriginalMedia(media) {
       const key = media?.tempId || media?.driveFileId;
       if (!media || !key || !media.driveFileId || driveOriginalUrls.has(key)) return;
-      const isVideo = /^video\\//i.test(media?.type || '') || /\\.(mp4|webm|ogg|mov|avi)$/i.test(media?.fileName || '');
+      const isVideo = (media?.type || '').startsWith('video/') || /\.(mp4|webm|ogg|mov|avi)$/i.test(media?.fileName || '');
       if (!isVideo && !imageLike(media)) return;
       const headers = { 'Content-Type': 'application/json' };
       // Ensure session cookies exist so requireCsrf can validate
@@ -1832,7 +1832,7 @@
       if (!media) return;
 
       // Detect video type
-      const isVideo = /^video\\//i.test(media?.type || '') || /\\.(mp4|webm|ogg|mov|avi)$/i.test(media?.fileName || '');
+      const isVideo = (media?.type || '').startsWith('video/') || /\.(mp4|webm|ogg|mov|avi)$/i.test(media?.fileName || '');
 
       // Unit photo: single-item group
       if (unitPhoto?.tempId === tempId) {
