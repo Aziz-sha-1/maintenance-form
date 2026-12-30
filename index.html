@@ -1270,7 +1270,7 @@
         }
         const result = await res.json();
         console.log('[Drive Restore] /form-state/read result:', JSON.stringify({ found: result.found, hasState: !!result.state, modifiedTime: result.modifiedTime }));
-        if (!result.found || !result.state) {
+        if (!result.state) {
           sharedStateModifiedTime = null;
           return { success: true, found: false };
         }
