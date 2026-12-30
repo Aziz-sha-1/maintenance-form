@@ -1292,7 +1292,7 @@
           }
         }
         if (remote.taskStates) Object.entries(remote.taskStates).forEach(([id, ts]) => {
-          if (!taskStates[id]) return;
+          if (!taskStates[id]) taskStates[id] = { issueDesc: '', technicianActions: '', issueMedia: [], workMedia: [], materials: '', notes: '', status: '', supplyRuns: [], timer: { elapsed: 0 } };
           Object.assign(taskStates[id], { issueDesc: ts.issueDesc || '', technicianActions: ts.technicianActions || '', materials: ts.materials || '', notes: ts.notes || '', status: ts.status || '', supplyRuns: ts.supplyRuns || [] });
           taskStates[id].timer.elapsed = ts.timer?.elapsed || 0;
           const mergeMedia = (target, incoming) => (incoming || []).forEach(m => {
