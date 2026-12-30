@@ -1452,8 +1452,17 @@
       const restoreFromDrive = async () => {
         try {
           await exchangeSignedToken();
+          // Ensure driveFolderPath is established so syncSharedStateFromDrive can read from Drive
+          if (!driveFolderPath) {
+            const ready = await ensureDriveFolder();
+            if (!ready) return false;
+          }
           const result = await syncSharedStateFromDrive();
-          return result.success && result.found;
+          if (result.success && result.found) {
+            await hydrateRestoredMedia();
+            return true;
+          }
+          return false;
         } catch (e) {
           console.warn('Could not restore from Drive:', e);
           return false;
