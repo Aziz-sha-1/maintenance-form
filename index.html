@@ -388,20 +388,19 @@
 
     const CSRF_COOKIE_NAME = 'mf_csrf';
 
-  // Wrapper for protected API calls that auto-reauthenticates on 401
-  async function fetchWithReauth(url, options = {}) {
-    const opts = getProtectedRequestOptions(options);
-    let res = await fetch(url, opts);
-    if (res.status === 401) {
-      console.log('[fetchWithReauth] 401 received, attempting re-auth...');
-      const reauthed = await exchangeSignedToken();
-      if (reauthed) {
-        // Retry with fresh session/CSRF
-        const retryOpts = getProtectedRequestOptions(options);
-        res = await fetch(url, retryOpts);
-      }
+  // Wrapper that proactively establishes session and includes token in body
+  async function fetchFormStateRead(requestBody) {
+    // Ensure session cookies exist so requireCsrf can validate
+    try {
+      await exchangeSignedToken();
+    } catch (e) {
+      console.warn('fetchFormStateRead: session exchange skipped:', e.message);
     }
-    return res;
+    const csrfToken = readCookie(CSRF_COOKIE_NAME);
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrfToken) headers['x-csrf-token'] = csrfToken;
+    const body = { ...requestBody, token: signedToken };
+    return await fetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
   }
 
     const DEMO_TASKS = [
@@ -1316,11 +1315,23 @@
       console.log('[Drive Restore] syncSharedStateFromDrive called, IS_OFFLINE:', IS_OFFLINE, 'driveFolderPath:', driveFolderPath);
       if (IS_OFFLINE || !driveFolderPath) { console.warn('[Drive Restore] Skipped: IS_OFFLINE:', IS_OFFLINE, 'driveFolderPath:', driveFolderPath); return { success: false, reason: 'unavailable' }; }
       try {
-        const requestBody = { folderPath: driveFolderPath };
-        const res = await fetchWithReauth('/api/form-state/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) });
+        const requestBody = { folderPath: driveFolderPath, taskIds: CONFIG.taskIds };
+        let res = await fetchFormStateRead(requestBody);
+        if (res.status === 401) {
+          console.log('[Drive Restore] Got 401 — re-exchanging token and retrying');
+          const exchanged = await exchangeSignedToken();
+          if (exchanged) {
+            res = await fetchFormStateRead(requestBody);
+          }
+        }
         console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
         if (!res.ok) {
           const bodyText = await res.text().catch(() => '');
+          // Treat "shared state not found" as a new form — not a blocking error
+          if (bodyText.includes('shared state not found')) {
+            sharedStateModifiedTime = null;
+            return { success: true, found: false };
+          }
           throw new Error(`Drive restore returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
         }
         const result = await res.json();
@@ -1412,8 +1423,23 @@
       updateSyncIndicator('syncing', 'Saving to Drive…');
       try {
         console.log('[Drive Save] POST /api/form-state/write with folderPath:', driveFolderPath);
-        const requestBody = { folderPath: driveFolderPath, state, expectedModifiedTime: sharedStateModifiedTime };
-        const res = await fetchWithReauth('/api/form-state/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) });
+        const requestBody = { folderPath: driveFolderPath, taskIds: CONFIG.taskIds, state, expectedModifiedTime: sharedStateModifiedTime };
+
+        // Ensure session is established before writing so requireCsrf can validate
+        // the x-csrf-token header against the mf_csrf cookie (cookies set by the
+        // session exchange are only available on subsequent requests).
+        try {
+          await exchangeSignedToken();
+        } catch (e) {
+          console.warn('[Drive Save] Session exchange skipped:', e.message);
+        }
+
+        const csrfToken = readCookie(CSRF_COOKIE_NAME);
+        const headers = { 'Content-Type': 'application/json' };
+        if (csrfToken) headers['x-csrf-token'] = csrfToken;
+        const body = { ...requestBody, token: signedToken };
+
+        let res = await fetch('/api/form-state/write', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
         console.log('[Drive Save] Response status:', res.status, 'ok:', res.ok);
         if (res.status === 409) {
           sharedStateWriteRetries++;
