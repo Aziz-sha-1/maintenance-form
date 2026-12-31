@@ -506,7 +506,7 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
 
     const res = await driveRequestWithRetry(
       'POST',
-      '/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink',
+      'upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink',
       bodyFactory,
       `multipart/related; boundary=${boundary}`,
     );
