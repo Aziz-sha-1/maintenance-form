@@ -1184,18 +1184,22 @@
           resolve(null);
           return;
         }
+        let settled = false;
+        const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
         const req = indexedDB.open(DB_NAME, 1);
         req.onupgradeneeded = e => {
           const db = e.target.result;
           if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
         };
-        req.onsuccess = e => { db = e.target.result; resolve(db); };
-        req.onerror = e => { console.warn('IndexedDB blocked, using localStorage'); resolve(null); };
-        // Timeout fallback - IndexedDB can hang in some browsers
+        req.onsuccess = e => { db = e.target.result; finish(db); };
+        req.onerror = e => { console.warn('IndexedDB blocked, using localStorage:', e.target.error); finish(null); };
+        // Generous timeout fallback - IndexedDB can hang in some browsers (private mode, etc.)
         setTimeout(() => {
-          console.warn('IndexedDB open timeout, using localStorage');
-          resolve(null);
-        }, 3000);
+          if (!settled) {
+            console.warn('IndexedDB open timeout (10s), using localStorage');
+            finish(null);
+          }
+        }, 10000);
       });
     }
 
@@ -1239,6 +1243,7 @@
         };
       });
       const data = JSON.stringify(state);
+      console.log('[saveState] Persisting state, db available:', !!db, 'data size:', data.length);
       // Serialize pending saves so IndexedDB transactions don't collide.
       pendingSave = pendingSave.then(async () => {
         try {
@@ -1246,13 +1251,26 @@
             await new Promise((resolve, reject) => {
               const tx = db.transaction(STORE_NAME, 'readwrite');
               const req = tx.objectStore(STORE_NAME).put(state, FORM_STATE_KEY);
-              req.onsuccess = () => resolve();
+              req.onsuccess = () => { console.log('[saveState] IndexedDB write success'); resolve(); };
               req.onerror = () => reject(req.error);
               tx.onerror = () => reject(tx.error);
             });
             sharedStateSavedAt = Math.max(sharedStateSavedAt, Date.parse(savedAt));
           } else {
-            try { localStorage.setItem(FORM_STATE_KEY, data); } catch (e) { console.warn('localStorage save failed:', e); }
+            try {
+              localStorage.setItem(FORM_STATE_KEY, data);
+              console.log('[saveState] localStorage write success, size:', data.length);
+            } catch (e) {
+              console.warn('localStorage save failed (quota exceeded?):', e);
+              // Try clearing old data and retry once
+              try {
+                localStorage.removeItem(FORM_STATE_KEY);
+                localStorage.setItem(FORM_STATE_KEY, data);
+                console.log('[saveState] localStorage write success after clear');
+              } catch (e2) {
+                console.error('localStorage save failed after clear:', e2);
+              }
+            }
           }
         } catch (e) {
           console.error('saveState persistence failed:', e);
@@ -1426,11 +1444,13 @@
       }
     }
     async function loadState() {
+      console.log('[loadState] Starting, db available:', !!db);
       let foundState = false;
       const restoreLocal = () => {
         try {
           const data = localStorage.getItem(FORM_STATE_KEY);
-          if (!data) return false;
+          if (!data) { console.log('[loadState] No localStorage data'); return false; }
+          console.log('[loadState] Restoring from localStorage, size:', data.length);
           restoreState(JSON.parse(data));
           return true;
         } catch (e) {
@@ -1438,20 +1458,20 @@
           return false;
         }
       };
-      if (!db) return restoreLocal();
+      if (!db) { console.log('[loadState] No db, using localStorage'); return restoreLocal(); }
       return new Promise(resolve => {
         let settled = false;
         const finish = value => { if (!settled) { settled = true; clearTimeout(timeout); resolve(value); } };
-        const timeout = setTimeout(() => { db = null; finish(restoreLocal()); }, 4000);
+        const timeout = setTimeout(() => { console.warn('[loadState] IndexedDB read timeout, falling back to localStorage'); db = null; finish(restoreLocal()); }, 4000);
         try {
           const tx = db.transaction(STORE_NAME, 'readonly');
           const req = tx.objectStore(STORE_NAME).get(FORM_STATE_KEY);
           req.onsuccess = () => {
-            if (req.result) { restoreState(req.result); finish(true); }
-            else finish(restoreLocal());
+            if (req.result) { console.log('[loadState] IndexedDB read success'); restoreState(req.result); finish(true); }
+            else { console.log('[loadState] No IndexedDB data, trying localStorage'); finish(restoreLocal()); }
           };
-          req.onerror = () => { db = null; finish(restoreLocal()); };
-        } catch (e) { db = null; finish(restoreLocal()); }
+          req.onerror = () => { console.warn('[loadState] IndexedDB read error, falling back to localStorage'); db = null; finish(restoreLocal()); };
+        } catch (e) { console.error('[loadState] Exception:', e); db = null; finish(restoreLocal()); }
       });
 
       function restoreState(state) {
