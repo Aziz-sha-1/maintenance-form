@@ -3007,11 +3007,10 @@
         let data = null;
         try {
           const csrfToken = readCookie(CSRF_COOKIE_NAME);
-          const res = await fetch(CONFIG.syncUrl, {
+          const res = await fetch(CONFIG.syncUrl, getProtectedRequestOptions({
             method: 'POST',
-            body: formData,
-            headers: csrfToken ? { 'x-csrf-token': csrfToken } : {}
-          });
+            body: formData
+          }));
           const bodyText = await res.text();
           try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
           if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
