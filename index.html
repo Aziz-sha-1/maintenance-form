@@ -20,6 +20,10 @@
     .voice-wrap textarea { width: 100%; }
     .voice-row { display: flex; justify-content: flex-end; margin-bottom: 4px; }
     .voice-btn {
+      position: absolute;
+      right: 8px;
+      top: 8px;
+      z-index: 10;
       width: 34px;
       height: 34px;
       border-radius: 50%;
@@ -184,8 +188,7 @@
     .camera-flash.flash { animation:cameraFlash 200ms ease-out; }
     @keyframes cameraFlash { 0%{opacity:1} 100%{opacity:0} }
     .media-preview-modal { position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.86); }
-    .media-preview-image,
-    .media-preview-video { display: block; max-width: 100%; max-height: calc(100vh - 32px); object-fit: contain; border-radius: 10px; }
+    .media-preview-image { display: block; max-width: 100%; max-height: calc(100vh - 32px); object-fit: contain; border-radius: 10px; }
     .media-preview-close { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,.65); color: white; font-size: 30px; line-height: 1; cursor: pointer; }
     .media-preview-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,.65); color: white; font-size: 28px; line-height: 1; cursor: pointer; z-index: 10; }
     .media-preview-prev { left: 12px; }
@@ -212,8 +215,8 @@
         </div>
       </div>
       <div style="font-size:12px;color:#6b7280" id="offlineBadge"></div>
-      <button id="langToggleBtn" class="reset-btn" onclick="setLang(currentLang === 'en' ? 'es' : 'en')" title="Toggle language English/Spanish">🇪🇸 ES</button>
-      <button class="reset-btn" onclick="resetFormToZero()" title="${t('Reset form to 0 — deletes all technician media and entries, keeps original issue details')}">${t('Reset to 0')}</button>
+      <button id="langToggleBtn" class="reset-btn" type="button" onclick="setLang(currentLang === 'en' ? 'es' : 'en')" title="Toggle language English/Spanish">🇪🇸 ES</button>
+      <button class="reset-btn" type="button" onclick="resetFormToZero()" title="${t('Reset form to 0 — deletes all technician media and entries, keeps original issue details')}">${t('Reset to 0')}</button>
     </div>
 
     <!-- DIAGNOSTIC PANEL -->
@@ -228,8 +231,8 @@
       <div class="collapsible-content" id="diagnosticContent" style="max-height:0;overflow:hidden;transition:max-height 0.3s ease">
         <div id="diagnosticLog" style="font-family:monospace;font-size:11px;line-height:1.5;color:#1a1a2e"></div>
         <div style="margin-top:8px;display:flex;gap:8px">
-          <button class="btn secondary" style="font-size:12px;padding:6px 12px" onclick="clearDiagnostics()">${t('Clear')}</button>
-          <button class="btn secondary" style="font-size:12px;padding:6px 12px" onclick="copyDiagnostics()">${t('Copy')}</button>
+          <button class="btn secondary" type="button" style="font-size:12px;padding:6px 12px" onclick="clearDiagnostics()">${t('Clear')}</button>
+          <button class="btn secondary" type="button" style="font-size:12px;padding:6px 12px" onclick="copyDiagnostics()">${t('Copy')}</button>
         </div>
       </div>
     </div>
@@ -278,7 +281,7 @@
         <div class="card-title">🚪 ${t('Access Log')}</div>
       </div>
       <div id="accessLogContainer"></div>
-      <button class="btn secondary" onclick="addTripAccess()" style="width:auto;margin-top:8px" id="addTripBtn">${t('+ Add Trip')}</button>
+      <button class="btn secondary" type="button" onclick="addTripAccess()" style="width:auto;margin-top:8px" id="addTripBtn">${t('+ Add Trip')}</button>
     </div>
 
     <!-- TASKS - COLLAPSIBLE SECTIONS -->
@@ -295,7 +298,7 @@
         <div class="card-title">📦 ${t('Supply Runs (Global)')}</div>
       </div>
       <div id="globalSupplyRuns"></div>
-      <button class="btn secondary" onclick="addGlobalSupplyRun()" style="width:auto;margin-top:8px" id="addGlobalSupplyBtn">${t('+ Supply Run')}</button>
+      <button class="btn secondary" type="button" onclick="addGlobalSupplyRun()" style="width:auto;margin-top:8px" id="addGlobalSupplyBtn">${t('+ Supply Run')}</button>
     </div>
 
     <!-- SUBMIT -->
@@ -348,8 +351,7 @@
   <div class="media-preview-modal hidden" id="mediaPreviewModal" role="dialog" aria-modal="true" aria-label="Photo preview" onclick="if (event.target === this) closeMediaPreview()">
     <button class="media-preview-close" type="button" aria-label="Close photo preview" onclick="closeMediaPreview()">×</button>
     <button id="mediaPreviewPrev" class="media-preview-nav media-preview-prev" onclick="previewPrev()">‹</button>
-    <img id="mediaPreviewImage" class="media-preview-image" src="" alt="Preview" style="display:none" />
-    <video id="mediaPreviewVideo" class="media-preview-video" src="" controls playsinline style="display:none" poster=""></video>
+    <img id="mediaPreviewImage" class="media-preview-image" src="" alt="Preview" />
     <button id="mediaPreviewNext" class="media-preview-nav media-preview-next" onclick="previewNext()">›</button>
     <div class="media-preview-counter" id="mediaPreviewCounter"></div>
   </div>
@@ -384,8 +386,6 @@
       imageCompressionMinQuality: 0.25
     };
 
-    let signedToken = '';
-
     const CSRF_COOKIE_NAME = 'mf_csrf';
 
     const DEMO_TASKS = [
@@ -394,9 +394,18 @@
       { id: '3', title: 'Leak Check — Ceiling Stain Bathroom', trade: 'Plumbing' }
     ];
 
-    const tasks = (CONFIG.taskIds.length && CONFIG.taskTitles.length && CONFIG.taskTrades.length)
-      ? CONFIG.taskIds.map((id, i) => ({ id, title: CONFIG.taskTitles[i] || `Task ${id}`, trade: CONFIG.taskTrades[i] || 'General' }))
+    const maxLen = Math.max(CONFIG.taskIds.length, CONFIG.taskTitles.length, CONFIG.taskTrades.length);
+    const tasks = maxLen > 0
+      ? Array.from({ length: maxLen }, (_, i) => ({
+          id: CONFIG.taskIds[i] || `task-${i + 1}`,
+          title: CONFIG.taskTitles[i] || `Task ${i + 1}`,
+          trade: CONFIG.taskTrades[i] || 'General'
+        }))
       : DEMO_TASKS;
+
+    // Freeze tasks to prevent navigation/state changes from altering task data
+    Object.freeze(tasks);
+    tasks.forEach(t => Object.freeze(t));
 
     // State
     let unitPhoto = null; // { blob, dataUrl, thumbDataUrl, driveFileId, driveUrl, syncStatus, tempId }
@@ -673,19 +682,9 @@
       const cacheKey = `${sourceLang}|${targetLang}|${text}`;
       if (generalTranslationCache.has(cacheKey)) return generalTranslationCache.get(cacheKey);
       try {
-        // Ensure session cookies exist so requireCsrf can validate the x-csrf-token header
-        try {
-          await exchangeSignedToken();
-        } catch (e) {
-          console.warn('Translation: session exchange skipped:', e.message);
-        }
         const resp = await fetch(CONFIG.webhookUrl.replace(/\/+$/, '') + '/api/translate', {
           method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(readCookie(CSRF_COOKIE_NAME) ? { 'x-csrf-token': readCookie(CSRF_COOKIE_NAME) } : {})
-          },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text, targetLang, sourceLang })
         });
         if (resp.ok) {
@@ -740,49 +739,24 @@
         saveState();
       }, SAVE_DEBOUNCE_MS);
     }
-    async function flushSaveState() {
+    function flushSaveState() {
       if (saveStateDebounceTimer) {
         clearTimeout(saveStateDebounceTimer);
         saveStateDebounceTimer = null;
-      }
-      await saveState();
-      // Force immediate Drive write on unload (bypass 500ms debounce timer)
-      clearTimeout(sharedWriteTimer);
-      sharedWriteTimer = null;
-      if (sharedStateDirty && sharedStateReady && driveFolderPath && !sharedStateWriteInFlight) {
-        sharedStateWriteInFlight = true;
-        await writeSharedStateSnapshot();
-      }
-    }
-    
-    // H11: Synchronous save for beforeunload - only localStorage (non-blocking, guaranteed)
-    function saveStateSync() {
-      try {
-        const state = {
-          taskStates: taskStates,
-          unitPhoto: unitPhoto,
-          tripAccess: tripAccess,
-          driveFolderPath: driveFolderPath,
-          driveFolderId: driveFolderId,
-          tripNumber: tripNumber,
-          sessionId: sessionId,
-          taskId: taskId,
-          csrfToken: readCookie(CSRF_COOKIE_NAME),
-          timestamp: Date.now(),
-          version: 2
-        };
-        localStorage.setItem('mf_form_state', JSON.stringify(state));
-      } catch (e) {
-        console.warn('saveStateSync failed:', e);
+        saveState();
       }
     }
 
-    // Flush pending debounced save on page unload - synchronous only
-    window.addEventListener('beforeunload', (e) => { saveStateSync(); });
+    // Flush pending debounced save on page unload
+    window.addEventListener('beforeunload', flushSaveState);
 
     // Diagnostic panel
     let diagnosticCount = 0;
+    const diagnosedOps = new Set();
     function addDiagnostic(operation, error, details = {}) {
+      if (!error) return; // only count genuine errors, not informational/network-state events
+      if (diagnosedOps.has(operation)) return; // dedupe retries on same operation
+      diagnosedOps.add(operation);
       diagnosticCount++;
       const panel = document.getElementById('diagnosticPanel');
       const badge = document.getElementById('diagnosticBadge');
@@ -815,6 +789,7 @@
       if (badge) { badge.textContent = '0'; badge.style.display = 'none'; }
       if (panel) panel.style.display = 'none';
       diagnosticCount = 0;
+      diagnosedOps.clear();
     }
     function copyDiagnostics() {
       const log = document.getElementById('diagnosticLog');
@@ -834,9 +809,6 @@
       const opts = { ...options, credentials: 'include' };
       const csrfToken = readCookie(CSRF_COOKIE_NAME);
       if (csrfToken) opts.headers = { ...opts.headers, 'x-csrf-token': csrfToken };
-      // H1: Include x-api-key when configured (server-to-server task-data endpoints)
-      const apiKey = window.MF_API_KEY || '';
-      if (apiKey) opts.headers = { ...opts.headers, 'x-api-key': apiKey };
       return opts;
     }
 
@@ -844,12 +816,8 @@
     // from the browser URL so it is not logged in history/referrers.
     async function exchangeSignedToken() {
       const params = new URLSearchParams(window.location.search);
-      let token = params.get('token');
-      if (!token) {
-        try { token = localStorage.getItem('mf_signed_token'); } catch {}
-      }
+      const token = params.get('token');
       if (!token) return false;
-      signedToken = token;
       try {
         const res = await fetch('/api/auth/session', {
           method: 'POST',
@@ -862,17 +830,7 @@
           throw new Error(body.error || `Session exchange failed HTTP ${res.status}`);
         }
         const data = await res.json();
-        if (data.taskId && Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(data.taskId)) {
-          CONFIG.taskIds.push(data.taskId);
-        }
-        if (data.formData) {
-          if (data.formData.propertyName) CONFIG.propertyName = data.formData.propertyName;
-          if (data.formData.unitNumber) CONFIG.unitNumber = data.formData.unitNumber;
-          if (data.formData.techName) CONFIG.techName = data.formData.techName;
-        }
-        // Persist token so subsequent visits (without ?token= URL param) can re-establish session
-        try { localStorage.setItem('mf_signed_token', token); } catch {}
-        // C2: Remove token from URL after exchange to prevent leakage in history/Referer
+        // Remove token (and signature/expiration) from URL without reload
         const cleanParams = new URLSearchParams(window.location.search);
         cleanParams.delete('token');
         cleanParams.delete('sig');
@@ -900,15 +858,16 @@
         if (!res.ok) {
           if (res.status === 404) {
             console.warn('Task data not found for session task — sensitive fields will be blank');
-            return;
+            return true;
+          }
+          if (res.status === 401 || res.status === 403) {
+            console.error('fetchTaskData: session invalid (HTTP ' + res.status + ')');
+            return false;
           }
           const body = await res.json().catch(() => ({}));
           throw new Error(body.error || `fetchTaskData failed HTTP ${res.status}`);
         }
         const data = await res.json();
-        if (data.taskId && Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(data.taskId)) {
-          CONFIG.taskIds.push(data.taskId);
-        }
         CONFIG.address = data.address || '';
         CONFIG.importantNotes = data.importantNotes || '';
         CONFIG.accessInfo = data.accessInfo || '';
@@ -921,9 +880,10 @@
         if (addrInput) addrInput.value = CONFIG.address || '';
         if (notesEl) notesEl.value = CONFIG.importantNotes || '';
         if (accessEl) accessEl.value = CONFIG.accessInfo || '';
+        return true;
       } catch (e) {
         console.error('fetchTaskData failed:', e.message);
-        // Non-fatal: form can still be used, sensitive fields just won't prefill
+        return false;
       }
     }
 
@@ -1055,11 +1015,23 @@
         await openDB();
         // Exchange signed link token for session cookie before any protected API calls
         showProgress('Step 1a: Authenticating session...');
-        await exchangeSignedToken();
-        // Fetch task-scoped sensitive data (address, importantNotes, accessInfo) from
-        // authenticated server endpoint — never from URL params.
-        showProgress('Step 1b: Loading task data...');
-        await fetchTaskData();
+          const tokenExchanged = await exchangeSignedToken();
+          if (!tokenExchanged) {
+            showLoadingError('Authentication failed: invalid or expired token. Please obtain a fresh link from the dispatcher.');
+            document.getElementById('loadingScreen').classList.add('hidden');
+            document.getElementById('formContent').style.display = 'none';
+            return;
+          }
+          // Fetch task-scoped sensitive data (address, importantNotes, accessInfo) from
+          // authenticated server endpoint — never from URL params.
+          showProgress('Step 1b: Loading task data...');
+          const taskDataOk = await fetchTaskData();
+          if (taskDataOk === false) {
+            showLoadingError('Failed to load task data. Session may be invalid.');
+            document.getElementById('loadingScreen').classList.add('hidden');
+            document.getElementById('formContent').style.display = 'none';
+            return;
+          }
         showProgress('Step 2: Loading saved state...');
         let hadSavedState = false;
         try {
@@ -1120,6 +1092,28 @@
         try { await loadJsPDF(); } catch (e) { console.warn('PDF library unavailable: ' + e.message); }
         showProgress('Step 8: Setup complete, hiding loading screen...');
 
+        window.addEventListener('beforeunload', async () => {
+          await flushSave();
+          if (!IS_OFFLINE) flushUploadQueue();
+        });
+        // BUG-HIST-001: Preserve form state on browser back/forward navigation.
+        // snapshot initial task config so popstate doesn't re-read stale URL params
+        try {
+          sessionStorage.setItem('mf_task_config', JSON.stringify({
+            taskIds: CONFIG.taskIds,
+            taskTitles: CONFIG.taskTitles,
+            taskTrades: CONFIG.taskTrades,
+            techName: CONFIG.techName,
+            propertyName: CONFIG.propertyName,
+            unitNumber: CONFIG.unitNumber,
+            chatId: CONFIG.chatId
+          }));
+        } catch (e) { /* sessionStorage unavailable */ }
+        window.addEventListener('popstate', () => {
+          // Ignore popstate — task config is frozen at init and must not change
+          // on history navigation. This prevents loading different task data.
+          console.log('[History] popstate ignored — task config preserved');
+        });
         document.addEventListener('visibilitychange', () => {
           if (!document.hidden && !IS_OFFLINE) flushUploadQueue();
         });
@@ -1194,6 +1188,9 @@
       const state = {
         savedAt,
         unitNumber: CONFIG.unitNumber,
+        address: CONFIG.address,
+        importantNotes: CONFIG.importantNotes,
+        accessInfo: CONFIG.accessInfo,
         unitPhoto: unitPhoto ? { dataUrl: unitPhoto.dataUrl, thumbDataUrl: unitPhoto.thumbDataUrl, driveFileId: unitPhoto.driveFileId, driveUrl: unitPhoto.driveUrl, syncStatus: unitPhoto.syncStatus, tempId: unitPhoto.tempId, fileName: unitPhoto.file?.name || unitPhoto.fileName, type: unitPhoto.file?.type || unitPhoto.type } : null,
         // New trip-based access log
         tripAccess: (typeof tripAccess !== 'undefined' ? tripAccess : []).map(t => ({ ...t })),
@@ -1217,7 +1214,7 @@
           materials: ts.materials,
           notes: ts.notes,
           status: ts.status,
-          timer: { elapsed: (ts.timer && ts.timer.elapsed) || 0 },
+          timer: { elapsed: ts.timer.elapsed },
           supplyRuns: ts.supplyRuns
         };
       });
@@ -1235,19 +1232,7 @@
             });
             sharedStateSavedAt = Math.max(sharedStateSavedAt, Date.parse(savedAt));
           } else {
-            try {
-              // H12: Strip bulky base64 dataUrl / thumbDataUrl from localStorage fallback snapshots
-              const lightState = JSON.parse(JSON.stringify(state));
-              if (lightState.unitPhoto) { delete lightState.unitPhoto.dataUrl; delete lightState.unitPhoto.thumbDataUrl; }
-              if (lightState.uploadQueue) lightState.uploadQueue.forEach(item => { delete item.dataUrl; });
-              if (lightState.taskStates) {
-                Object.values(lightState.taskStates).forEach(ts => {
-                  if (ts.issueMedia) ts.issueMedia.forEach(m => { delete m.dataUrl; delete m.thumbDataUrl; });
-                  if (ts.workMedia) ts.workMedia.forEach(m => { delete m.dataUrl; delete m.thumbDataUrl; });
-                });
-              }
-              localStorage.setItem(FORM_STATE_KEY, JSON.stringify(lightState));
-            } catch (e) { console.warn('localStorage save failed:', e); }
+            try { localStorage.setItem(FORM_STATE_KEY, data); } catch (e) { console.warn('localStorage save failed:', e); }
           }
         } catch (e) {
           console.error('saveState persistence failed:', e);
@@ -1266,46 +1251,20 @@
       await saveState();
     }
 
-    async function fetchFormStateRead(requestBody) {
-      // Ensure session cookies exist so requireCsrf can validate
-      try {
-        await exchangeSignedToken();
-      } catch (e) {
-        console.warn('fetchFormStateRead: session exchange skipped:', e.message);
-      }
-      const csrfToken = readCookie(CSRF_COOKIE_NAME);
-      const headers = { 'Content-Type': 'application/json' };
-      if (csrfToken) headers['x-csrf-token'] = csrfToken;
-      const body = { ...requestBody, token: signedToken };
-      return await fetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
-    }
-
     async function syncSharedStateFromDrive() {
       console.log('[Drive Restore] syncSharedStateFromDrive called, IS_OFFLINE:', IS_OFFLINE, 'driveFolderPath:', driveFolderPath);
       if (IS_OFFLINE || !driveFolderPath) { console.warn('[Drive Restore] Skipped: IS_OFFLINE:', IS_OFFLINE, 'driveFolderPath:', driveFolderPath); return { success: false, reason: 'unavailable' }; }
       try {
-        const requestBody = { folderPath: driveFolderPath, taskIds: CONFIG.taskIds };
-        let res = await fetchFormStateRead(requestBody);
-        if (res.status === 401) {
-          console.log('[Drive Restore] Got 401 — re-exchanging token and retrying');
-          const exchanged = await exchangeSignedToken();
-          if (exchanged) {
-            res = await fetchFormStateRead(requestBody);
-          }
-        }
+        const requestBody = { folderPath: driveFolderPath };
+        const res = await fetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) }));
         console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
         if (!res.ok) {
           const bodyText = await res.text().catch(() => '');
-          // Treat "shared state not found" as a new form — not a blocking error
-          if (bodyText.includes('shared state not found')) {
-            sharedStateModifiedTime = null;
-            return { success: true, found: false };
-          }
           throw new Error(`Drive restore returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
         }
         const result = await res.json();
         console.log('[Drive Restore] /form-state/read result:', JSON.stringify({ found: result.found, hasState: !!result.state, modifiedTime: result.modifiedTime }));
-        if (!result.state) {
+        if (!result.found || !result.state) {
           sharedStateModifiedTime = null;
           return { success: true, found: false };
         }
@@ -1327,7 +1286,7 @@
           }
         }
         if (remote.taskStates) Object.entries(remote.taskStates).forEach(([id, ts]) => {
-          if (!taskStates[id]) taskStates[id] = { issueDesc: '', technicianActions: '', issueMedia: [], workMedia: [], materials: '', notes: '', status: '', supplyRuns: [], timer: { elapsed: 0 } };
+          if (!taskStates[id]) return;
           Object.assign(taskStates[id], { issueDesc: ts.issueDesc || '', technicianActions: ts.technicianActions || '', materials: ts.materials || '', notes: ts.notes || '', status: ts.status || '', supplyRuns: ts.supplyRuns || [] });
           taskStates[id].timer.elapsed = ts.timer?.elapsed || 0;
           const mergeMedia = (target, incoming) => (incoming || []).forEach(m => {
@@ -1377,14 +1336,6 @@
       sharedWriteTimer = setTimeout(writeSharedStateSnapshot, 500);
     }
 
-    async function fetchFormStateWrite(requestBody) {
-      const csrfToken = readCookie(CSRF_COOKIE_NAME);
-      const headers = { 'Content-Type': 'application/json' };
-      if (csrfToken) headers['x-csrf-token'] = csrfToken;
-      const body = { ...requestBody, token: signedToken };
-      return await fetch('/api/form-state/write', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
-    }
-
     async function writeSharedStateSnapshot() {
       console.log('[Drive Save] writeSharedStateSnapshot entered');
       if (!sharedStateReady) { console.warn('[Drive Save] Aborted: sharedStateReady is false'); sharedStateDirty = true; return; }
@@ -1395,30 +1346,13 @@
       sharedStateDirty = false;
       const savedAt = new Date(now()).toISOString();
       const state = { savedAt, tripAccess: (typeof tripAccess !== 'undefined' ? tripAccess : []).map(t => ({ ...t })), tenantAccess: (typeof tenantAccess !== 'undefined' ? tenantAccess : null), accessTime: (typeof accessTime !== 'undefined' ? accessTime : null), taskStates: {}, unitNumber: CONFIG.unitNumber, driveFolderPath, tripNumber, folderCreatedAt, taskFolderPaths: Object.fromEntries(taskFolderPaths), taskTripNumbers: Object.fromEntries(taskTripNumbers), globalSupplyRuns: window.globalSupplyRuns };
-            if (unitPhoto) state.unitPhoto = { tempId: unitPhoto.tempId, fileName: unitPhoto.file?.name || unitPhoto.fileName, type: unitPhoto.file?.type || unitPhoto.type, driveFileId: unitPhoto.driveFileId, driveUrl: unitPhoto.driveUrl, syncStatus: unitPhoto.syncStatus };
-            tasks.forEach(t => { const ts = taskStates[t.id]; state.taskStates[t.id] = { issueDesc: ts.issueDesc, technicianActions: ts.technicianActions, issueMedia: ts.issueMedia.map(m => ({ tempId: m.tempId, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name, isBriefing: m.isBriefing })), workMedia: ts.workMedia.map(m => ({ tempId: m.tempId, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name })), materials: ts.materials, notes: ts.notes, status: ts.status, timer: { elapsed: (ts.timer && ts.timer.elapsed) || 0 }, supplyRuns: ts.supplyRuns }; });
+            if (unitPhoto) state.unitPhoto = { tempId: unitPhoto.tempId, fileName: unitPhoto.file?.name || unitPhoto.fileName, type: unitPhoto.file?.type || unitPhoto.type, thumbDataUrl: unitPhoto.thumbDataUrl, driveFileId: unitPhoto.driveFileId, driveUrl: unitPhoto.driveUrl, syncStatus: unitPhoto.syncStatus };
+            tasks.forEach(t => { const ts = taskStates[t.id]; state.taskStates[t.id] = { issueDesc: ts.issueDesc, technicianActions: ts.technicianActions, issueMedia: ts.issueMedia.map(m => ({ tempId: m.tempId, thumbDataUrl: m.thumbDataUrl, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name, isBriefing: m.isBriefing })), workMedia: ts.workMedia.map(m => ({ tempId: m.tempId, thumbDataUrl: m.thumbDataUrl, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name })), materials: ts.materials, notes: ts.notes, status: ts.status, timer: { elapsed: ts.timer.elapsed }, supplyRuns: ts.supplyRuns }; });
       updateSyncIndicator('syncing', 'Saving to Drive…');
       try {
         console.log('[Drive Save] POST /api/form-state/write with folderPath:', driveFolderPath);
-        const requestBody = { folderPath: driveFolderPath, taskIds: CONFIG.taskIds, state, expectedModifiedTime: sharedStateModifiedTime };
-
-        // Ensure session is established before writing so requireCsrf can validate
-        // the x-csrf-token header against the mf_csrf cookie (cookies set by the
-        // session exchange are only available on subsequent requests).
-        try {
-          await exchangeSignedToken();
-        } catch (e) {
-          console.warn('[Drive Save] Session exchange skipped:', e.message);
-        }
-
-        let res = await fetchFormStateWrite(requestBody);
-        if (res.status === 401) {
-          console.log('[Drive Save] Got 401 — re-exchanging token and retrying');
-          const exchanged = await exchangeSignedToken();
-          if (exchanged) {
-            res = await fetchFormStateWrite(requestBody);
-          }
-        }
+        const requestBody = { folderPath: driveFolderPath, state, expectedModifiedTime: sharedStateModifiedTime };
+        const res = await fetch('/api/form-state/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) });
         console.log('[Drive Save] Response status:', res.status, 'ok:', res.ok);
         if (res.status === 409) {
           sharedStateWriteRetries++;
@@ -1484,33 +1418,11 @@
           return false;
         }
       };
-      const restoreFromDrive = async () => {
-        try {
-          await exchangeSignedToken();
-          // Ensure driveFolderPath is established so syncSharedStateFromDrive can read from Drive
-          if (!driveFolderPath) {
-            const ready = await ensureDriveFolder();
-            if (!ready) return false;
-          }
-          const result = await syncSharedStateFromDrive();
-          if (result.success && result.found) {
-            await hydrateRestoredMedia();
-            return true;
-          }
-          return false;
-        } catch (e) {
-          console.warn('Could not restore from Drive:', e);
-          return false;
-        }
-      };
-      if (!db) {
-        if (restoreLocal()) return true;
-        return restoreFromDrive();
-      }
+      if (!db) return restoreLocal();
       return new Promise(resolve => {
         let settled = false;
         const finish = value => { if (!settled) { settled = true; clearTimeout(timeout); resolve(value); } };
-        const timeout = setTimeout(() => { db = null; finish(restoreLocal() ? true : restoreFromDrive()); }, 4000);
+        const timeout = setTimeout(() => { db = null; finish(restoreLocal()); }, 4000);
         try {
           const tx = db.transaction(STORE_NAME, 'readonly');
           const req = tx.objectStore(STORE_NAME).get(FORM_STATE_KEY);
@@ -1536,6 +1448,18 @@
           document.getElementById('accessLogCard').style.display = 'block';
           renderAccessLog();
         }
+        // Restore sensitive task data fields (BUG-PERSIST-001)
+        if (state.address !== undefined) CONFIG.address = state.address;
+        if (state.importantNotes !== undefined) CONFIG.importantNotes = state.importantNotes;
+        if (state.accessInfo !== undefined) CONFIG.accessInfo = state.accessInfo;
+        const addrDisplay = document.getElementById('addressDisplay');
+        const addrInput = document.getElementById('address');
+        const notesEl = document.getElementById('importantNotes');
+        const accessEl = document.getElementById('accessInfo');
+        if (addrDisplay) addrDisplay.textContent = CONFIG.address || '—';
+        if (addrInput) addrInput.value = CONFIG.address || '';
+        if (notesEl) notesEl.value = CONFIG.importantNotes || '';
+        if (accessEl) accessEl.value = CONFIG.accessInfo || '';
         driveFolderPath = state.driveFolderPath;
         tripNumber = state.tripNumber || 1;
         folderCreatedAt = state.folderCreatedAt || null;
@@ -1645,43 +1569,23 @@
       try {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 60000);
-        let res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
+        const res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             property: CONFIG.propertyName,
             unit: CONFIG.unitNumber,
             date: new Date().toISOString().split('T')[0],
-            taskIds: CONFIG.taskIds,
-            token: signedToken
+            taskIds: CONFIG.taskIds
           }),
           signal: controller.signal
         }));
         clearTimeout(timeout);
         console.log('[Drive Folder] /ensure-folder response status:', res.status, 'ok:', res.ok);
-        if (res.status === 401) {
-          const exchanged = await exchangeSignedToken();
-          if (exchanged) {
-            res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                property: CONFIG.propertyName,
-                unit: CONFIG.unitNumber,
-                date: new Date().toISOString().split('T')[0],
-                taskIds: CONFIG.taskIds,
-                token: signedToken
-              }),
-              signal: controller.signal
-            }));
-            clearTimeout(timeout);
-            console.log('[Drive Folder] /ensure-folder retry status:', res.status, 'ok:', res.ok);
-          }
-        }
         if (!res.ok) throw new Error(`Folder server returned HTTP ${res.status}`);
         const data = await res.json();
         console.log('[Drive Folder] /ensure-folder response data:', JSON.stringify(data));
-        if (!data || data.success !== true || !data.folderPath) throw new Error(data?.error || t('Drive folder was not created'));
+        if (!data || data.success !== true || !data.folderPath)        throw new Error(data?.error || t('Drive folder was not created'));
         driveFolderPath = data.folderPath;
         tripNumber = Number(data.tripNumber) || 1;
         folderCreatedAt = new Date().toISOString();
@@ -1812,21 +1716,12 @@
     }
     async function ensureOriginalMedia(media) {
       const key = media?.tempId || media?.driveFileId;
-      if (!media || !key || !media.driveFileId || driveOriginalUrls.has(key)) return;
-      const isVideo = (media?.type || '').startsWith('video/') || /\.(mp4|webm|ogg|mov|avi)$/i.test(media?.fileName || '');
-      if (!isVideo && !imageLike(media)) return;
+      if (!media || !key || !media.driveFileId || !imageLike(media) || driveOriginalUrls.has(key)) return;
       const headers = { 'Content-Type': 'application/json' };
-      // Ensure session cookies exist so requireCsrf can validate
-      try {
-        await exchangeSignedToken();
-      } catch (e) {
-        console.warn('ensureOriginalMedia: session exchange skipped:', e.message);
-      }
-      const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-media' }) }));
+      const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-image.jpg' }) }));
       if (!response.ok) throw new Error(`Media download returned HTTP ${response.status}`);
       const blob = await response.blob();
-      if (!isVideo && !blob.type.startsWith('image/')) throw new Error(`Drive returned non-image content (${blob.type || 'unknown type'})`);
-      if (isVideo && !blob.type.startsWith('video/')) throw new Error(`Drive returned non-video content (${blob.type || 'unknown type'})`);
+      if (!blob.type.startsWith('image/')) throw new Error(`Drive returned non-image content (${blob.type || 'unknown type'})`);
       driveOriginalUrls.set(key, URL.createObjectURL(blob));
     }
     async function hydrateRestoredMedia() {
@@ -1838,12 +1733,11 @@
     async function openMediaPreview(img) {
       const modal = document.getElementById('mediaPreviewModal');
       const preview = document.getElementById('mediaPreviewImage');
-      const previewVideo = document.getElementById('mediaPreviewVideo');
       const counter = document.getElementById('mediaPreviewCounter');
-      if (!modal || !preview || !previewVideo || !img?.src) return;
+      if (!modal || !preview || !img?.src) return;
       releasePreviewObjectUrl();
 
-      // Build the media group: all photos/videos in the same field (unit, issue, or work)
+      // Build the media group: all photos in the same field (unit, issue, or work)
       const tempId = img.closest('[data-temp-id]')?.dataset.tempId;
       let media = unitPhoto?.tempId === tempId ? unitPhoto : null;
       let group = null;
@@ -1854,7 +1748,7 @@
           if (found) {
             media = found;
             group = mediaGrid && typeof mediaGrid.querySelectorAll === 'function'
-              ? [...mediaGrid.querySelectorAll('img, video')].map(el => {
+              ? [...mediaGrid.querySelectorAll('img')].map(el => {
                 const tid = el.closest('[data-temp-id]')?.dataset.tempId;
                 return [...(task.issueMedia || []), ...(task.workMedia || [])].find(m => m.tempId === tid);
               }).filter(Boolean)
@@ -1864,9 +1758,6 @@
         }
       }
       if (!media) return;
-
-      // Detect video type
-      const isVideo = (media?.type || '').startsWith('video/') || /\.(mp4|webm|ogg|mov|avi)$/i.test(media?.fileName || '');
 
       // Unit photo: single-item group
       if (unitPhoto?.tempId === tempId) {
@@ -1881,24 +1772,15 @@
       }
 
       try { await ensureOriginalMedia(media); }
-      catch (error) { console.warn('Could not restore original Drive media:', error); }
+      catch (error) { console.warn('Could not restore original Drive image:', error); }
 
       const key = media.tempId || media.driveFileId;
-      const mediaUrl = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : (isVideo ? previewVideo.currentSrc || previewVideo.src : preview.currentSrc || preview.src));
-
-      // Show video or image element based on type
-      if (isVideo) {
-        preview.style.display = 'none';
-        previewVideo.style.display = 'block';
-        previewVideo.src = mediaUrl;
-        previewVideo.load();
-        preview.alt = '';
-      } else {
-        previewVideo.style.display = 'none';
-        preview.style.display = 'block';
-        preview.src = mediaUrl;
-        preview.alt = img.alt ? `${img.alt} enlarged` : 'Enlarged photo preview';
+      if (driveOriginalUrls.has(key)) {
+        previewObjectUrl = driveOriginalUrls.get(key);
+        img.src = previewObjectUrl;
       }
+      preview.src = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : img.currentSrc || img.src);
+      preview.alt = img.alt ? `${img.alt} enlarged` : 'Enlarged photo preview';
       updatePreviewCounter(counter);
       updatePreviewNav();
       modal.classList.remove('hidden');
@@ -1935,27 +1817,9 @@
       const media = previewMediaGroup[index];
       if (!media) return;
       const preview = document.getElementById('mediaPreviewImage');
-      const previewVideo = document.getElementById('mediaPreviewVideo');
       const counter = document.getElementById('mediaPreviewCounter');
       const key = media.tempId || media.driveFileId;
-      const isVideo = (media?.type || '').startsWith('video/') || /\.(mp4|webm|ogg|mov|avi)$/i.test(media?.fileName || '');
-
-      // Pause any playing video before switching
-      if (previewVideo) { previewVideo.pause(); previewVideo.src = ''; previewVideo.style.display = 'none'; }
-      preview.style.display = 'none';
-
-      if (isVideo) {
-        previewVideo.style.display = 'block';
-        previewVideo.src = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : '');
-        previewVideo.load();
-        preview.alt = '';
-      } else {
-        preview.style.display = 'block';
-        if (currentPreviewUrl) URL.revokeObjectURL(currentPreviewUrl);
-    currentPreviewUrl = URL.createObjectURL(media.file);
-    preview.src = currentPreviewUrl;
-        preview.alt = 'Enlarged photo preview';
-      }
+      preview.src = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : '');
       updatePreviewCounter(counter);
       updatePreviewNav();
     }
@@ -1972,14 +1836,9 @@
     function closeMediaPreview() {
       const modal = document.getElementById('mediaPreviewModal');
       const preview = document.getElementById('mediaPreviewImage');
-      const previewVideo = document.getElementById('mediaPreviewVideo');
-      if (!modal || !preview || !previewVideo) return;
+      if (!modal || !preview) return;
       modal.classList.add('hidden');
       preview.removeAttribute('src');
-      preview.style.display = 'none';
-      previewVideo.pause();
-      previewVideo.removeAttribute('src');
-      previewVideo.style.display = 'none';
       releasePreviewObjectUrl();
       document.body.style.overflow = '';
     }
@@ -2085,12 +1944,6 @@
       removeQueuedUpload(unitPhoto.tempId);
       if (unitPhoto.driveFileId) {
         try {
-          // Ensure session cookies exist so requireCsrf can validate
-          try {
-            await exchangeSignedToken();
-          } catch (e) {
-            console.warn('deleteUnitPhoto: session exchange skipped:', e.message);
-          }
           await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2280,10 +2133,10 @@
           </div>
           <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
             ${waitDisplay}
-            <button class="btn primary" onclick="gotAccess(${idx})">${t('Got Access')}</button>
-            <button class="btn secondary" onclick="noAccessOutcome(${idx}, 'no_answer')">${t('No Answer')}</button>
-            <button class="btn secondary" onclick="noAccessOutcome(${idx}, 'refused')">${t('Refused Access')}</button>
-            <button class="btn secondary" onclick="noAccessOutcome(${idx}, 'rescheduled')">${t('Ask to Reschedule')}</button>
+            <button class="btn primary" type="button" onclick="gotAccess(${idx})">${t('Got Access')}</button>
+            <button class="btn secondary" type="button" onclick="noAccessOutcome(${idx}, 'no_answer')">${t('No Answer')}</button>
+            <button class="btn secondary" type="button" onclick="noAccessOutcome(${idx}, 'refused')">${t('Refused Access')}</button>
+            <button class="btn secondary" type="button" onclick="noAccessOutcome(${idx}, 'rescheduled')">${t('Ask to Reschedule')}</button>
           </div>
         `;
       }
@@ -2293,7 +2146,7 @@
         return `
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <span style="color:#6b7280">${t('Access not recorded')}</span>
-            <button class="btn primary" onclick="startAccessTimer(${idx})">${t('Start Timer')}</button>
+            <button class="btn primary" type="button" onclick="startAccessTimer(${idx})">${t('Start Timer')}</button>
           </div>
         `;
       }
@@ -2575,10 +2428,10 @@
                 </svg>
               </div>
               <div class="collapsible-content">
-                <div class="timer ${!unitPhotoReady || !hasAccess ? 'locked' : ''}" id="timer-container-${task.id}">
-                  <span class="timer-display" id="timer-${task.id}">00:00</span>
-                  <button class="timer-btn start" id="btn-start-${task.id}" onclick="startTimer('${task.id}')" ${!unitPhotoReady || !hasAccess ? 'disabled' : ''}>${t('Start')}</button>
-                  <button class="timer-btn stop" id="btn-stop-${task.id}" onclick="stopTimer('${task.id}')">${t('Stop')}</button>
+                <div class="timer ${!hasAccess ? 'locked' : ''}" id="timer-container-${task.id}">
+                                  <span class="timer-display" id="timer-${task.id}">00:00</span>
+                                  <button class="timer-btn start" type="button" id="btn-start-${task.id}" onclick="startTimer('${task.id}')" ${!hasAccess ? 'disabled' : ''}>${t('Start')}</button>
+                  <button class="timer-btn stop" type="button" id="btn-stop-${task.id}" onclick="stopTimer('${task.id}')">${t('Stop')}</button>
                   <span class="active-task-indicator" id="active-indicator-${task.id}">● ACTIVE</span>
                 </div>
                 <div class="field">
@@ -2631,7 +2484,7 @@
                 <div class="field">
                   <label>${t('Supply Runs')}</label>
                   <div id="supplyRuns-${task.id}"></div>
-                  <button class="btn secondary" onclick="addTaskSupplyRun('${task.id}')" style="width:auto;margin-top:8px">${t('+ Supply Run')}</button>
+                  <button class="btn secondary" type="button" onclick="addTaskSupplyRun('${task.id}')" style="width:auto;margin-top:8px">${t('+ Supply Run')}</button>
                 </div>
                 <div class="field">
                   <label>${t('Status')} <span class="required-badge">*</span></label>
@@ -2779,7 +2632,7 @@
               <img src="${imgSrc}" alt="Issue media" onclick="openMediaPreview(this)">
               <div class="media-type">${isVideo ? '🎥 Video' : '📷 Photo'}</div>
               <div class="sync-status ${m.syncStatus || (m.driveFileId ? 'synced' : 'pending')}">${m.driveFileId ? '✓' : '⏳'}</div>
-              <button class="delete-btn" onclick="deleteTaskMedia('${taskId}', 'issue', '${m.tempId}')">×</button>
+              <button class="delete-btn" type="button" onclick="deleteTaskMedia('${taskId}', 'issue', '${m.tempId}')">×</button>
             </div>
           `;
         }).join('');
@@ -2796,7 +2649,7 @@
               <img src="${imgSrc}" alt="Work media" onclick="openMediaPreview(this)">
               <div class="media-type">${isVideo ? '🎥 Video' : '📷 Photo'}</div>
               <div class="sync-status ${m.syncStatus || (m.driveFileId ? 'synced' : 'pending')}">${m.driveFileId ? '✓' : '⏳'}</div>
-              <button class="delete-btn" onclick="deleteTaskMedia('${taskId}', 'work', '${m.tempId}')">×</button>
+              <button class="delete-btn" type="button" onclick="deleteTaskMedia('${taskId}', 'work', '${m.tempId}')">×</button>
             </div>
           `;
         }).join('');
@@ -2812,12 +2665,6 @@
       removeQueuedUpload(tempId);
       if (media.driveFileId) {
         try {
-          // Ensure session cookies exist so requireCsrf can validate
-          try {
-            await exchangeSignedToken();
-          } catch (e) {
-            console.warn('deleteTaskMedia: session exchange skipped:', e.message);
-          }
           await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2839,7 +2686,6 @@
     }
 
     async function startTimer(taskId) {
-      if (!unitPhoto) return;
       stopAllOtherTimers(taskId);
 
       const t = taskStates[taskId].timer;
@@ -2912,13 +2758,12 @@
       container.innerHTML = runs.map((run, i) => `
         <div class="supply-run">
           <span class="sr-start">Started ${run.start}</span>
-          ${run.end ? `<span class="sr-end">Ended ${run.end}</span>` : `<button class="btn small secondary" onclick="endTaskSupplyRun('${taskId}', ${i})">${t('Returned')}</button>`}
+          ${run.end ? `<span class="sr-end">Ended ${run.end}</span>` : `<button class="btn small secondary" type="button" onclick="endTaskSupplyRun('${taskId}', ${i})">${t('Returned')}</button>`}
         </div>
       `).join('');
     }
 
     async function addGlobalSupplyRun() {
-      if (!unitPhoto) return;
       window.globalSupplyRuns.push({ start: formatTimestamp(now()), end: null, note: '' });
       renderGlobalSupplyRuns();
       sendStatus('supply_run_start', { taskId: 'global', title: 'Global supply run', address: CONFIG.address, unit: CONFIG.unitNumber });
@@ -2943,7 +2788,7 @@
         return `
         <div class="supply-run">
           <span style="font-size:12px;color:#6b7280;min-width:100px">${startTime}</span>
-          ${run.end ? `<span style="font-size:12px;color:#22c55e;min-width:100px">${endTime} · ${duration}</span>` : `<button class="btn secondary" onclick="endGlobalSupplyRun(${i})" style="padding:4px 12px;font-size:12px">${t('Returned')}</button>`}
+          ${run.end ? `<span style="font-size:12px;color:#22c55e;min-width:100px">${endTime} · ${duration}</span>` : `<button class="btn secondary" type="button" onclick="endGlobalSupplyRun(${i})" style="padding:4px 12px;font-size:12px">${t('Returned')}</button>`}
         </div>
       `}).join('');
     }
@@ -2964,12 +2809,6 @@
         if (!hasStatus) missing.push('Status');
         if (!hasIssueDesc) missing.push('Issue Description');
         if (!hasUserIssueMedia) missing.push('Before Photos (Your Photos)');
-        
-        // H13: Validate work media (after photos) when status is Completed
-        if (status === 'completed') {
-          const hasWorkMedia = ts.workMedia.some(m => m.file || m.dataUrl || m.driveFileId);
-          if (!hasWorkMedia) missing.push('After Photos (Work Photos)');
-        }
       }
       // If any trip has no-access outcome, no task fields are required
       return missing;
@@ -2990,11 +2829,6 @@
         ? tripAccess.every(t => t.tenantStatus && !t.entryTime)
         : false;
       
-      if (!unitPhotoReady) {
-        document.getElementById('submitBtn').disabled = true;
-        document.getElementById('submitHint').textContent = t('Take unit photo to enable submission');
-        return;
-      }
       // Allow submit if: has access gained OR all trips are no-access outcomes
       if (!hasAccess && !allTripsNoAccess) {
         document.getElementById('submitBtn').disabled = true;
@@ -3081,15 +2915,15 @@
         const driveFileId = result.driveFileId || result.fileId;
         const driveUrl = result.driveUrl || result.webViewLink;
         if (item.taskId === null && item.type === 'unit' && unitPhoto) {
-          unitPhoto.driveFileId = driveFileId; unitPhoto.driveUrl = driveUrl; unitPhoto.syncStatus = 'synced'; unitPhoto.dataUrl = null; unitPhoto.thumbDataUrl = null;
+          unitPhoto.driveFileId = driveFileId; unitPhoto.driveUrl = driveUrl; unitPhoto.syncStatus = 'synced';
           renderUnitPhotoPreview();
         } else if (item.taskId && taskStates[item.taskId] && item.type === 'issue') {
           const media = taskStates[item.taskId].issueMedia.find(m => m.tempId === item.metadata.tempId);
-          if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; media.dataUrl = null; media.thumbDataUrl = null; }
+          if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; }
           renderTaskMedia(item.taskId, 'issue', taskStates[item.taskId].issueMedia);
         } else if (item.taskId && taskStates[item.taskId] && item.type === 'work') {
           const media = taskStates[item.taskId].workMedia.find(m => m.tempId === item.metadata.tempId);
-          if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; media.dataUrl = null; media.thumbDataUrl = null; }
+          if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; }
           renderTaskMedia(item.taskId, 'work', taskStates[item.taskId].workMedia);
         }
         // Fetch the Drive original so the synced image displays in the form
@@ -3103,11 +2937,6 @@
         const formData = new FormData();
         formData.append('folderPath', folderPath);
         formData.append('tripNumber', tripNumber);
-        const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\D/g, '')))).filter(id => /^\d{7,8}$/.test(id));
-        if (taskIds.length === 0 && CONFIG.taskIds && CONFIG.taskIds.length > 0) {
-          taskIds.push(...CONFIG.taskIds);
-        }
-        formData.append('taskIds', JSON.stringify(taskIds));
         group.items.forEach((item, i) => {
           formData.append(`file_${i}`, item.file, buildMediaFileName(item.taskId, item.type, i + 1, item.file));
           const uploadMetadata = { ...item.metadata };
@@ -3116,30 +2945,12 @@
         });
         let data = null;
         try {
-          // Ensure session is established before uploading (sets mf_session + mf_csrf cookies)
-          // Required because requireSession middleware runs before multipart parsing,
-          // so the token-in-body fallback won't work for multipart requests.
-          try {
-            await exchangeSignedToken();
-          } catch (e) {
-            console.warn('Session exchange skipped for media upload:', e.message);
-          }
-          // Read CSRF cookie AFTER exchangeSignedToken so we send the fresh token
           const csrfToken = readCookie(CSRF_COOKIE_NAME);
-          
-          // H14: Add upload timeout and cancellation support
-          const uploadController = new AbortController();
-          const uploadTimeoutMs = 120000; // 2 minute timeout per batch
-          const timeoutId = setTimeout(() => uploadController.abort(), uploadTimeoutMs);
-          
           const res = await fetch(CONFIG.syncUrl, {
             method: 'POST',
-            credentials: 'include',
             body: formData,
-            headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
-            signal: uploadController.signal
+            headers: csrfToken ? { 'x-csrf-token': csrfToken } : {}
           });
-          clearTimeout(timeoutId);
           const bodyText = await res.text();
           try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
           if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
@@ -3223,19 +3034,9 @@
       try { localStorage.setItem(STATUS_RETRY_KEY, JSON.stringify(queue.slice(-50))); } catch (_) {}
     }
     async function postStatus(body) {
-      // Ensure session cookies exist so requireCsrf can validate
-      try {
-        await exchangeSignedToken();
-      } catch (e) {
-        console.warn('postStatus: session exchange skipped:', e.message);
-      }
-      const csrfToken = readCookie(CSRF_COOKIE_NAME);
-      const headers = { 'Content-Type': 'application/json' };
-      if (csrfToken) headers['x-csrf-token'] = csrfToken;
       const response = await fetch(CONFIG.statusUrl, {
         method: 'POST',
-        credentials: 'include',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
       if (!response.ok) throw new Error(`Status notification HTTP ${response.status}`);
@@ -3299,36 +3100,23 @@
     });
 
     // ===== PDF GENERATION =====
-    // Auto-load jsPDF on startup
-    window.addEventListener('DOMContentLoaded', () => { loadJsPDF().catch(() => {}); });
-
     async function loadJsPDF() {
-      if (typeof window.jspdf !== 'undefined' && window.jspdf.jsPDF) {
+      if (typeof window.jspdf !== 'undefined') {
         window.jsPDF = window.jspdf.jsPDF;
-        return window.jsPDF;
-      }
-      if (window.jsPDF && typeof window.jsPDF === 'function') {
-        return window.jsPDF;
+        return;
       }
       try {
         await Promise.race([
           new Promise((resolve, reject) => {
             const s = document.createElement('script');
-            s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
-            s.onload = () => {
-              if (window.jspdf && window.jspdf.jsPDF) {
-                window.jsPDF = window.jspdf.jsPDF;
-                resolve(window.jsPDF);
-              } else {
-                reject(new Error('jspdf.jsPDF not found after load'));
-              }
-            };
+            s.src = '/js/jspdf.umd.min.js';
+            s.onload = resolve;
             s.onerror = reject;
             document.head.appendChild(s);
           }),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('jsPDF load timeout')), 10000))
+          new Promise((_, reject) => setTimeout(() => reject(new Error('jsPDF load timeout')), 5000))
         ]);
-        return window.jsPDF;
+        window.jsPDF = window.jspdf.jsPDF;
       } catch (e) {
         const err = new Error('jsPDF failed to load — PDF generation unavailable: ' + e.message);
         console.error(err.message);
@@ -3342,7 +3130,6 @@
     }
 
     async function generatePDF() {
-      await loadJsPDF();
       const { jsPDF } = window;
       if (!jsPDF || typeof jsPDF !== 'function') {
         const err = new Error('jsPDF not available — PDF generation failed');
@@ -3736,7 +3523,7 @@
                   doc.link(curX, curY, imgW, imgH, { url: m.driveUrl });
                 }
                 curX += imgW + gap;
-              } catch (e) { console.warn("Photo add error:", e); }
+              } catch (e) {}
             });
             y = curY + imgH + 10;
           }
@@ -3774,7 +3561,7 @@
                   doc.link(curX, curY, imgW2, imgH2, { url: m.driveUrl });
                 }
                 curX += imgW2 + gap2;
-              } catch (e) { console.warn("Photo add error:", e); }
+              } catch (e) {}
             });
             y = curY + imgH2 + 10;
           }
@@ -4010,7 +3797,6 @@
         return doc.output('datauristring');
       } catch (e) {
         console.error('PDF generation error:', e);
-        window._pdfException = e.message + " | " + e.stack;
         const errMsg = e.message || e.toString() || 'Unknown error';
         const errEl = document.getElementById('pdfErrorMsg');
         const errPanel = document.getElementById('pdfError');
@@ -4025,14 +3811,6 @@
       btn.textContent = t('Generating PDF…');
 
       try {
-        // Ensure session is established (exchanges signed token for session cookies)
-        // Required so requireCsrf can validate the x-csrf-token header
-        try {
-          await exchangeSignedToken();
-        } catch (e) {
-          console.warn('Session exchange skipped (session may already exist):', e.message);
-        }
-
         const pdfDataUri = await generatePDF();
         if (!pdfDataUri) throw new Error('PDF generation failed');
 
@@ -4059,8 +3837,7 @@
         const res = await fetch(CONFIG.webhookUrl, {
           method: 'POST',
           headers,
-          credentials: 'include',
-          body: JSON.stringify({ ...body, token: signedToken || '' })
+          body: JSON.stringify(body)
         });
 
         const data = await res.json().catch(() => ({}));
@@ -4083,75 +3860,70 @@
 
     // Voice input using Web Speech API (built into Chrome/Edge, no external deps, low resource usage)
     const VoiceInput = (() => {
-      try {
-        let recognition = null;
-        let activeFieldId = null;
-        let activeBtn = null;
-        let isListening = false;
+      let recognition = null;
+      let activeFieldId = null;
+      let activeBtn = null;
+      let isListening = false;
 
-        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-        const supported = Boolean(SpeechRecognition);
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const supported = Boolean(SpeechRecognition);
 
-        if (supported) {
-          recognition = new SpeechRecognition();
-          recognition.continuous = false;
-          recognition.interimResults = false;
-          recognition.lang = currentLang === 'es' ? 'es-ES' : 'en-US';
+      if (supported) {
+        recognition = new SpeechRecognition();
+        recognition.continuous = false;
+        recognition.interimResults = false;
+        recognition.lang = currentLang === 'es' ? 'es-ES' : 'en-US';
 
-          recognition.onresult = (event) => {
-            const transcript = event.results[0][0].transcript;
-            const field = document.getElementById(activeFieldId);
-            if (field) {
-              field.value = transcript;
-              field.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-            stopListening();
-          };
-
-          recognition.onerror = () => { stopListening(); };
-          recognition.onend = () => { isListening = false; updateBtn(); };
-        }
-
-        function updateBtn() {
-          if (!activeBtn) return;
-          if (isListening) {
-            activeBtn.classList.add('listening');
-            activeBtn.textContent = '🔴';
-            activeBtn.disabled = true;
-            activeBtn.setAttribute('aria-label', 'Voice input — listening');
-          } else {
-            activeBtn.classList.remove('listening');
-            activeBtn.textContent = '🎤';
-            activeBtn.disabled = false;
-            activeBtn.setAttribute('aria-label', 'Voice input');
+        recognition.onresult = (event) => {
+          const transcript = event.results[0][0].transcript;
+          const field = document.getElementById(activeFieldId);
+          if (field) {
+            field.value = transcript;
+            field.dispatchEvent(new Event('input', { bubbles: true }));
           }
-        }
-
-        function startListening(btn, fieldId) {
-          if (!supported || !recognition || isListening) return;
           stopListening();
-          activeFieldId = fieldId;
-          activeBtn = btn;
-          isListening = true;
-          updateBtn();
-          try { recognition.start(); } catch (e) { stopListening(); }
-        }
+        };
 
-        function stopListening() {
-          isListening = false;
-          activeFieldId = null;
-          activeBtn = null;
-          if (recognition) {
-            try { recognition.stop(); } catch (e) {}
-          }
-          updateBtn();
-        }
-
-        return { supported, startListening, stopListening };
-      } catch (e) {
-        console.warn('VoiceInput init failed:', e);
-        return { supported: false, startListening: () => {}, stopListening: () => {} };
+        recognition.onerror = () => { stopListening(); };
+        recognition.onend = () => { isListening = false; updateBtn(); };
       }
+
+      function updateBtn() {
+        if (!activeBtn) return;
+        if (isListening) {
+          activeBtn.classList.add('listening');
+          activeBtn.textContent = '🔴';
+          activeBtn.disabled = true;
+          activeBtn.setAttribute('aria-label', 'Voice input — listening');
+        } else {
+          activeBtn.classList.remove('listening');
+          activeBtn.textContent = '🎤';
+          activeBtn.disabled = false;
+          activeBtn.setAttribute('aria-label', 'Voice input');
+        }
+      }
+
+      function startListening(btn, fieldId) {
+        if (!supported || !recognition || isListening) return;
+        stopListening();
+        activeFieldId = fieldId;
+        activeBtn = btn;
+        isListening = true;
+        updateBtn();
+        try { recognition.start(); } catch (e) { stopListening(); }
+      }
+
+      function stopListening() {
+        isListening = false;
+        activeFieldId = null;
+        activeBtn = null;
+        if (recognition) {
+          try { recognition.stop(); } catch (e) {}
+        }
+        updateBtn();
+      }
+
+      return { supported, startListening, stopListening };
     })();
 
     // Global error handlers — write to loadingProgress so user can see what's stuck
