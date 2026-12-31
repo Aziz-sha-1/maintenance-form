@@ -388,6 +388,22 @@
 
     const CSRF_COOKIE_NAME = 'mf_csrf';
 
+  // Wrapper for protected API calls that auto-reauthenticates on 401
+  async function fetchWithReauth(url, options = {}) {
+    const opts = getProtectedRequestOptions(options);
+    let res = await fetch(url, opts);
+    if (res.status === 401) {
+      console.log('[fetchWithReauth] 401 received, attempting re-auth...');
+      const reauthed = await exchangeSignedToken();
+      if (reauthed) {
+        // Retry with fresh session/CSRF
+        const retryOpts = getProtectedRequestOptions(options);
+        res = await fetch(url, retryOpts);
+      }
+    }
+    return res;
+  }
+
     const DEMO_TASKS = [
       { id: '1', title: 'AC Repair — Compressor Not Starting', trade: 'HVAC' },
       { id: '2', title: 'Pest Control — Quarterly Treatment', trade: 'Pest Control' },
@@ -1398,7 +1414,7 @@
       try {
         console.log('[Drive Save] POST /api/form-state/write with folderPath:', driveFolderPath);
         const requestBody = { folderPath: driveFolderPath, state, expectedModifiedTime: sharedStateModifiedTime };
-        const res = await fetch('/api/form-state/write', getProtectedRequestOptions({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) }));
+        const res = await fetchWithReauth('/api/form-state/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) });
         console.log('[Drive Save] Response status:', res.status, 'ok:', res.ok);
         if (res.status === 409) {
           sharedStateWriteRetries++;
@@ -3007,10 +3023,10 @@
         let data = null;
         try {
           const csrfToken = readCookie(CSRF_COOKIE_NAME);
-          const res = await fetch(CONFIG.syncUrl, getProtectedRequestOptions({
+          const res = await fetchWithReauth(CONFIG.syncUrl, {
             method: 'POST',
             body: formData
-          }));
+          });
           const bodyText = await res.text();
           try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
           if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
