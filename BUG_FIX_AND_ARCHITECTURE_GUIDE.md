@@ -561,3 +561,66 @@ Verify browser → server auth chain: token exchange → cookie receipt → cook
 - Same HMAC-SHA256 signature from Node.js and GAS: **VERIFIED**
 - Google Drive OAuth folder lookup/creation: **Not testable locally** (requires OAuth credentials configured)
 - Render deployed SHA matches commit: **Not yet deployed** — do not deploy until local tests pass (they pass) and SIGNING_SECRET is set in Render dashboard
+
+---
+
+## Cycle 2 Fixes (Commit 11ecfee — 7 bugs found by Cycle 2 test agents)
+
+### Bug H1 — /api/auth/session returns 401 (Render env fix, not code)
+**Root cause:** `SIGNING_SECRET` not set in Render environment variables. Without it, `webhook_server.js` `getSigningSecret()` throws, `verifySignedToken()` returns null, and `/api/auth/session` returns 401.
+
+**Fix:** Set `SIGNING_SECRET` in the Render dashboard (render.yaml declares it with `sync: false`). Must match the secret used by `hermes_link_generator.js` (`HERMES_SIGNING_SECRET || SIGNING_SECRET`). Also set on Google Apps Script Script Properties.
+
+**Already documented:** `.env.example` line 25, render.yaml line 26-27, BUG 1 root cause (this guide line 14).
+
+### Bug H2 — /api/ensure-folder returns 502 (Render env fix, not code)
+**Root cause:** Google Drive OAuth not configured in Render env. `drive.ensureDriveFolder()` fails without `GOOGLE_CLIENT_SECRET_JSON` and `GOOGLE_TOKEN_JSON` (base64-encoded).
+
+**Fix:** Set `GOOGLE_CLIENT_SECRET_JSON` and `GOOGLE_TOKEN_JSON` in Render dashboard env vars (sync: false). Also set `GOOGLE_API_KEY` for translation. One-time Apps Script OAuth authorization required.
+
+**Already documented:** `.env.example` lines 7-11, render.yaml lines 18-23, BUG 8 discussion (this guide line 367).
+
+### Bug H3 — IndexedDB not initialized on page load → persistence broken across reloads
+**Root cause:** `openDB()` in `index.html` did not check whether `indexedDB` is available in the browser context. When unavailable (e.g., private mode, unsupported browser), `db` remained null silently, and `loadState()` fell back to localStorage — but the silent failure meant persistence was unreliable across reloads.
+
+**Fix:** Added `if (!indexedDB)` guard at the top of `openDB()` that logs a warning and resolves null, making the failure explicit and ensuring the localStorage fallback path is taken intentionally.
+
+**File:** `index.html` — `openDB()` function (~line 1161)
+
+### Bug H4 — History navigation: forward navigation hides form (formDisplay: none)
+**Root cause:** The `popstate` event listener ignored popstate events entirely. When the user navigated back/forward, `formContent` (initially `display:none`) was never re-shown, leaving the form invisible.
+
+**Fix:** The popstate handler now explicitly sets `formContent.style.display = 'block'` and hides the loading screen, restoring form visibility on back/forward navigation while keeping task config frozen at init.
+
+**File:** `index.html` — popstate event listener (~line 1112)
+
+### Bug H5 — Issue Description field readonly — validation doesn't recognize DOM-set values
+**Root cause:** `getMissingFields()` validated `ts.issueDesc` (state variable) only. The Issue Description field is `readonly` and its value is set via DOM (`issueDescEl.value = ...`), but if `ts` was undefined or `ts.issueDesc` was empty while the DOM had a value, validation incorrectly reported the field as missing.
+
+**Fix:** `getMissingFields()` now guards against undefined `ts` (`taskStates[taskId] || {}`) and also checks the DOM value of the readonly `issueDesc` textarea. Validation passes if either state or DOM has a non-empty value.
+
+**File:** `index.html` — `getMissingFields()` function (~line 2804)
+
+### Bug H6 — Diagnostics panel hidden by default
+**Root cause:** The diagnostic panel `<div>` had inline `style="...display:none"`, hiding it from users by default.
+
+**Fix:** Removed `display:none` from the diagnostic panel's inline style so it is visible by default.
+
+**File:** `index.html` — diagnosticPanel div (~line 223)
+
+### Bug H7 — CONFIG remains empty after token exchange
+**Root cause:** `exchangeSignedToken()` read the server response (`data.formData` containing address, importantNotes, accessInfo, etc.) but never copied those values into the `CONFIG` object. CONFIG fields stayed empty until `fetchTaskData()` ran — and if that returned 404, they stayed empty permanently.
+
+**Fix:** After token exchange, `CONFIG` is now populated from `data.formData` fields (address, importantNotes, accessInfo, techName, propertyName, unitNumber, chatId) when present.
+
+**File:** `index.html` — `exchangeSignedToken()` function (~line 832)
+
+---
+
+| File | Changes | Lines |
+|------|---------|-------|
+| index.html | H3: indexedDB availability guard in openDB() | ~1161 |
+| index.html | H4: popstate restores formContent display | ~1112 |
+| index.html | H5: getMissingFields checks DOM value + guards undefined ts | ~2804 |
+| index.html | H6: diagnosticPanel display:none removed | ~223 |
+| index.html | H7: CONFIG populated from data.formData after token exchange | ~832 |

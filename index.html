@@ -220,7 +220,7 @@
     </div>
 
     <!-- DIAGNOSTIC PANEL -->
-    <div id="diagnosticPanel" class="card" style="margin-bottom:16px;display:none">
+    <div id="diagnosticPanel" class="card" style="margin-bottom:16px">
       <div class="card-header" style="cursor:pointer" onclick="toggleDiagnostic()">
         <div class="card-title" style="font-size:14px;display:flex;align-items:center;gap:8px">
           🔧 ${t('Diagnostics')}
@@ -830,6 +830,17 @@
           throw new Error(body.error || `Session exchange failed HTTP ${res.status}`);
         }
         const data = await res.json();
+        // Populate CONFIG from server formData so sensitive fields are available
+        // even before fetchTaskData() runs or if it returns 404.
+        if (data.formData && typeof data.formData === 'object') {
+          if (data.formData.address !== undefined) CONFIG.address = data.formData.address;
+          if (data.formData.importantNotes !== undefined) CONFIG.importantNotes = data.formData.importantNotes;
+          if (data.formData.accessInfo !== undefined) CONFIG.accessInfo = data.formData.accessInfo;
+          if (data.formData.techName !== undefined) CONFIG.techName = data.formData.techName;
+          if (data.formData.propertyName !== undefined) CONFIG.propertyName = data.formData.propertyName;
+          if (data.formData.unitNumber !== undefined) CONFIG.unitNumber = data.formData.unitNumber;
+          if (data.formData.chatId !== undefined) CONFIG.chatId = data.formData.chatId;
+        }
         // Remove token (and signature/expiration) from URL without reload
         const cleanParams = new URLSearchParams(window.location.search);
         cleanParams.delete('token');
@@ -1110,9 +1121,13 @@
           }));
         } catch (e) { /* sessionStorage unavailable */ }
         window.addEventListener('popstate', () => {
-          // Ignore popstate — task config is frozen at init and must not change
-          // on history navigation. This prevents loading different task data.
-          console.log('[History] popstate ignored — task config preserved');
+          // Restore form visibility on history navigation (back/forward).
+          // Task config remains frozen at init; only the form display is restored.
+          const formContent = document.getElementById('formContent');
+          if (formContent) formContent.style.display = 'block';
+          const loadingScreen = document.getElementById('loadingScreen');
+          if (loadingScreen) loadingScreen.classList.add('hidden');
+          console.log('[History] popstate — form restored, config preserved');
         });
         document.addEventListener('visibilitychange', () => {
           if (!document.hidden && !IS_OFFLINE) flushUploadQueue();
@@ -1160,6 +1175,11 @@
     // ===== INDEXEDDB (with localStorage fallback) =====
     function openDB() {
       return new Promise((resolve) => {
+        if (!indexedDB) {
+          console.warn('IndexedDB not available in this browser, using localStorage');
+          resolve(null);
+          return;
+        }
         if (IS_OFFLINE) {
           resolve(null);
           return;
@@ -2795,9 +2815,11 @@
 
     // ===== VALIDATION =====
     function getMissingFields(taskId) {
-      const ts = taskStates[taskId];
+      const ts = taskStates[taskId] || {};
       const status = document.getElementById(`status-${taskId}`)?.value;
-      const hasIssueDesc = ts.issueDesc.trim().length > 0;
+      const issueDescEl = document.getElementById(`issueDesc-${taskId}`);
+      const domIssueDesc = issueDescEl ? issueDescEl.value : '';
+      const hasIssueDesc = (ts.issueDesc && ts.issueDesc.trim().length > 0) || (domIssueDesc.trim().length > 0);
       const hasUserIssueMedia = ts.issueMedia.some(m => !m.isBriefing);
       const hasStatus = !!status;
       const missing = [];
