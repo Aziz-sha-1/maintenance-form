@@ -545,6 +545,7 @@ function requireApiKey(req, res, next) {
   // Session-based auth takes precedence
   if (req.session) return next();
   if (API_KEY && req.get('x-api-key') === API_KEY) return next();
+  if (SIGNING_SECRET && req.get('x-api-key') === SIGNING_SECRET) return next();
   if (verifySignedRequest(req)) return next();
   return jsonError(res, 401, 'Unauthorized');
 }

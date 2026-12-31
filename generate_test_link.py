@@ -1,7 +1,7 @@
 import hashlib, hmac, base64, json, time, urllib.request
 
 SIGNING_SECRET = '96fef1f83323df0d88e91ae1f2d2a7f060a9d447a68f846f85fdc4814c2c9888'
-BASE_URL = 'http://localhost:3000/'
+BASE_URL = 'https://maintenance-form.onrender.com/'
 
 def generate_signed_token(task_id, tech_id, property_id, form_data):
     header = base64.urlsafe_b64encode(
@@ -88,6 +88,6 @@ except Exception as e:
     print("Local API Post error:", e)
 
 with open('C:/Users/user/Desktop/test_link.txt', 'w') as f:
-    f.write(local_link)
+    f.write(token + '\n' + local_link)
 
 print("Local test link generated:", local_link)
