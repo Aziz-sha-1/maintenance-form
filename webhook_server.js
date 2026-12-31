@@ -18,6 +18,15 @@ const ALLOWED_ORIGINS = new Set((process.env.ALLOWED_ORIGINS || '').split(',').m
 const API_KEY = process.env.WEBHOOK_API_KEY || '';
 const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY || '';
 
+// ---- Required env var validation (fail fast at startup) ----
+const REQUIRED_ENV_VARS = ['SIGNING_SECRET', 'GOOGLE_TOKEN_JSON', 'GOOGLE_CLIENT_SECRET_JSON', 'WEBHOOK_API_KEY'];
+const missing = REQUIRED_ENV_VARS.filter(k => !process.env[k] || process.env[k].trim() === '');
+if (missing.length > 0) {
+  console.error('❌ MISSING REQUIRED ENV VARS:', missing.join(', '));
+  console.error('Set these in Render dashboard (render.yaml declares them with sync: false).');
+  process.exit(1);
+}
+
 function getSigningSecret() {
   const secret = process.env.SIGNING_SECRET;
   if (!secret || secret.trim() === '') {
