@@ -286,8 +286,13 @@ function signToken(headerB64, payloadB64) {
 }
 
 function generateSignedToken(claims) {
+  const now = nowMs();
   const header = JSON.stringify({ alg: 'HS256', typ: 'JWT' });
-  const payload = buildSignedTokenPayload(claims);
+  const payload = buildSignedTokenPayload({
+    ...claims,
+    iat: claims.iat || now,
+    exp: claims.exp || (now + TOKEN_TTL_MS)
+  });
   const headerB64 = base64urlEncode(header);
   const payloadB64 = base64urlEncode(payload);
   const signature = signToken(headerB64, payloadB64);
