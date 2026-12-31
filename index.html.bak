@@ -1,0 +1,3809 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Task Completion Form</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 640px; margin: 0 auto; padding: 16px; background: #f5f5f5; }
+    .card { background: white; border-radius: 12px; padding: 20px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+    .card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    .card-title { font-size: 18px; font-weight: 600; color: #1a1a2e; }
+    .field { margin-bottom: 16px; }
+    .field label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; color: #374151; }
+    .field select, .field textarea, .field input[type="text"] { width: 100%; padding: 10px 12px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; font-family: inherit; }
+    .field textarea { min-height: 80px; resize: vertical; }
+
+    /* Voice input button */
+    .voice-wrap { position: relative; width: 100%; }
+    .voice-wrap textarea { width: 100%; }
+    .voice-row { display: flex; justify-content: flex-end; margin-bottom: 4px; }
+    .voice-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1px solid #d1d5db;
+      background: #fff;
+      cursor: pointer;
+      font-size: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.2s;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+    .voice-btn:hover { background: #f3f4f6; border-color: #3b82f6; }
+    .voice-btn.listening { background: #3b82f6; color: #fff; border-color: #2563eb; animation: voicePulse 1.5s infinite; }
+    .voice-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    @keyframes voicePulse {
+      0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.7); }
+      70% { box-shadow: 0 0 0 10px rgba(59, 130, 246, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+    }
+
+    /* Collapsible sections */
+    .collapsible { border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden; margin-bottom: 12px; background: white; }
+    .collapsible-header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; background: #f9fafb; cursor: pointer; user-select: none; border-bottom: 1px solid #e5e7eb; }
+    .collapsible-header:hover { background: #f3f4f6; }
+    .collapsible-title { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; color: #1a1a2e; }
+    .collapsible-chevron { transition: transform 0.2s; color: #6b7280; }
+    .collapsible.open .collapsible-chevron { transform: rotate(180deg); }
+    .collapsible-content { max-height: 0; overflow: hidden; transition: max-height 0.3s ease, padding 0.3s ease; }
+    .collapsible.open > .collapsible-content { max-height: 5000px; padding: 16px; }
+
+    .photo-upload { border: 2px dashed #d1d5db; border-radius: 8px; padding: 16px; text-align: center; cursor: pointer; transition: border-color 0.2s; position: relative; }
+    .photo-upload:hover, .photo-upload.active { border-color: #3b82f6; background: #eff6ff; }
+    .photo-upload.has-media { border-style: solid; background: #f0fdf4; border-color: #22c55e; }
+    .photo-upload.required-camera { border-color: #f59e0b; }
+    .photo-upload.required-camera:hover { border-color: #d97706; }
+    .photo-upload.disabled { opacity: 0.5; pointer-events: none; background: #f9fafb; }
+    .upload-text { font-size: 13px; color: #6b7280; }
+    .upload-text strong { color: #374151; }
+    .camera-badge { display: inline-block; background: #f59e0b; color: white; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; margin-bottom: 8px; }
+    .media-grid { display: flex; gap: 8px; margin-top: 8px; overflow-x: auto; padding-bottom: 10px; scrollbar-width: thin; scrollbar-color: #cbd5e1 #f1f5f9; -webkit-overflow-scrolling: touch; }
+    .media-grid::-webkit-scrollbar { height: 6px; }
+    .media-grid::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+    .media-grid::-webkit-scrollbar-track { background: #f1f5f9; }
+    .media-item { flex: 0 0 auto; width: 90px; height: 90px; aspect-ratio: 1; border-radius: 8px; overflow: hidden; border: 1px solid #e5e7eb; background: #f9fafb; position: relative; }
+    .media-item img { width: 100%; height: 100%; object-fit: cover; }
+    .media-type { position: absolute; top: 4px; left: 4px; background: rgba(0,0,0,0.55); color: white; font-size: 9px; padding: 1px 5px; border-radius: 3px; pointer-events: none; }
+    .sync-status { position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; }
+    .sync-status.pending { background: #fef3c7; color: #b45309; }
+    .sync-status.uploading { background: #dbeafe; color: #1d4ed8; animation: spin 1s linear infinite; }
+    .sync-status.synced { background: #dcfce7; color: #166534; }
+    .sync-status.failed { background: #fee2e2; color: #991b1b; }
+    .media-item.reference { opacity: 0.7; border: 1px dashed #9ca3af; }
+    .media-item.reference .delete-btn { display: none; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .delete-btn { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 50%; background: rgba(0,0,0,0.6); color: white; border: none; font-size: 14px; line-height: 18px; cursor: pointer; }
+    .reset-btn { background: #ef4444; color: white; border: none; padding: 8px 14px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .reset-btn:hover { background: #dc2626; }
+    .media-count { font-size: 12px; color: #6b7280; margin-top: 4px; }
+    .pdf-error {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      border-radius: 6px;
+      padding: 12px;
+      margin-top: 8px;
+    }
+
+    /* Status badge shown inside collapsible headers */
+    .status-badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 20px; font-size: 11px; font-weight: 700; text-transform: capitalize; margin-left: auto; color: white; }
+    .status-badge.completed { background: #22c55e; }
+    .status-badge.partial { background: #f59e0b; }
+    .status-badge.blocked { background: #ef4444; }
+    .status-badge.not_needed { background: #6b7280; }
+    .status-badge.empty { background: #e5e7eb; color: #9ca3af; }
+
+    /* Supply runs — single row */
+    .supply-run { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 4px; border-bottom: 1px solid #f3f4f6; }
+    .supply-run .sr-start { color: #6b7280; white-space: nowrap; }
+    .supply-run .sr-end { color: #166534; font-weight: 600; white-space: nowrap; }
+    .supply-run .btn.small { flex: none; }
+
+    .timer { display: flex; align-items: center; gap: 8px; padding: 12px; background: #f9fafb; border-radius: 8px; border: 1px solid #e5e7eb; }
+    .timer.locked { opacity: 0.5; }
+    .timer.locked .timer-btn.start { pointer-events: none; }
+    .timer.running { border-color: #3b82f6; background: #eff6ff; }
+    .timer-display { font-family: 'SF Mono', 'Monaco', monospace; font-size: 20px; font-weight: 600; color: #1a1a2e; min-width: 70px; }
+    .timer-btn { padding: 8px 16px; border-radius: 6px; font-size: 13px; font-weight: 500; border: none; cursor: pointer; transition: all 0.2s; }
+    .timer-btn.start { background: #22c55e; color: white; }
+    .timer-btn.start:hover { background: #16a34a; }
+    .timer-btn.start:disabled { background: #9ca3af; cursor: not-allowed; }
+    .timer-btn.stop { background: #ef4444; color: white; display: none; }
+    .timer-btn.stop:hover { background: #dc2626; }
+    .active-task-indicator { font-size: 11px; color: #22c55e; font-weight: 600; animation: pulse 1s infinite; display: none; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
+    .timer.running .active-task-indicator { display: inline; }
+
+    .btn-row { display: flex; gap: 12px; margin-top: 20px; }
+    .btn { flex: 1; padding: 14px 20px; border-radius: 10px; font-size: 15px; font-weight: 600; border: none; cursor: pointer; }
+    .btn.primary { background: #3b82f6; color: white; }
+    .btn.primary:disabled { background: #9ca3af; cursor: not-allowed; }
+    .btn.secondary { background: #e5e7eb; color: #374151; }
+    .btn.secondary:hover { background: #d1d5db; }
+    .btn.small { padding: 6px 12px; font-size: 12px; flex: none; }
+
+    .status-bar { position: fixed; bottom: 0; left: 0; right: 0; padding: 12px 16px; font-size: 14px; font-weight: 500; background: white; box-shadow: 0 -4px 20px rgba(0,0,0,0.08); transform: translateY(100%); transition: transform 0.3s; z-index: 100; }
+    .status-bar.show { transform: translateY(0); }
+    .status-bar.success { background: #dcfce7; color: #166534; border-top: 3px solid #22c55e; }
+    .status-bar.error { background: #fee2e2; color: #991b1b; border-top: 3px solid #ef4444; }
+    .status-bar.info { background: #dbeafe; color: #1d4ed8; border-top: 3px solid #3b82f6; }
+    .status-bar.warning { background: #fef3c7; color: #b45309; border-top: 3px solid #f59e0b; }
+
+    .static-field { padding: 10px 12px; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; font-size: 14px; color: #374151; }
+    .required-badge { color: #ef4444; font-size: 12px; }
+    .task-badge { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; background: #3b82f6; color: white; font-size: 12px; font-weight: 600; }
+    .trade-badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 500; background: #e0e7ff; color: #3730a3; }
+
+    .supply-run { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; padding: 8px; background: #f9fafb; border-radius: 6px; }
+    .supply-run input { flex: 1; padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 13px; }
+    .supply-run .btn { padding: 6px 12px; font-size: 12px; white-space: nowrap; }
+
+    .hidden { display: none !important; }
+    .section { margin-bottom: 16px; }
+    .section-title { font-size: 16px; font-weight: 600; color: #1a1a2e; display: flex; align-items: center; gap: 8px; }
+    .loading { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 40px; gap: 12px; }
+    .spinner { width: 32px; height: 32px; border: 3px solid #e5e7eb; border-top-color: #3b82f6; border-radius: 50%; animation: spin 1s linear infinite; }
+    .locked-hint { font-size: 12px; color: #9ca3af; margin-top: 4px; }
+
+    /* Sync indicator */
+    .sync-indicator { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #6b7280; padding: 4px 10px; border-radius: 20px; background: #f3f4f6; }
+    .sync-indicator.syncing { background: #dbeafe; color: #1d4ed8; }
+    .sync-indicator.synced { background: #dcfce7; color: #166534; }
+    .sync-indicator .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .sync-indicator.syncing .dot { animation: pulse 1s infinite; }
+
+    /* Drive link icon */
+    .drive-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #3b82f6; text-decoration: none; font-weight: 500; }
+    .drive-link:hover { text-decoration: underline; }
+
+    /* Thumbnail in PDF preview */
+    .pdf-thumb { width: 60px; height: 60px; object-fit: cover; border-radius: 4px; border: 1px solid #e5e7eb; cursor: pointer; transition: transform 0.2s; }
+    .pdf-thumb:hover { transform: scale(1.05); }
+
+    /* Supply run note */
+    .supply-note { font-size: 12px; color: #6b7280; margin-top: 4px; }
+    .readonly-field { background:#f3f4f6; border:1px solid #d1d5db; border-radius:8px; padding:10px 12px; font-size:14px; resize:vertical; color:#374151; }
+    .camera-modal { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.72); }
+    .camera-modal-card { width: min(100%, 420px); background: white; border-radius: 14px; padding: 16px; }
+    .camera-preview { width: 100%; max-height: 58vh; object-fit: cover; background: #111; border-radius: 10px; }
+    .camera-modal-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+    .camera-btn-close, .camera-btn-delete { width:36px; height:36px; border-radius:50%; border:none; background:#f3f4f6; color:#374151; font-size:20px; cursor:pointer; display:flex; align-items:center; justify-content:center; }
+    .camera-btn-close:hover { background:#e5e7eb; }
+    .camera-btn-delete:hover { background:#fee2e2; color:#b91c1c; }
+    .camera-btn-cancel { background:#f3f4f6; color:#374151; border:none; padding:10px 20px; border-radius:8px; font-weight:600; cursor:pointer; }
+    .camera-btn-cancel:hover { background:#e5e7eb; }
+    .camera-btn-capture { background:#2563eb; color:#fff; border:none; padding:10px 24px; border-radius:8px; font-weight:600; cursor:pointer; flex:1; }
+    .camera-btn-capture:hover { background:#1d4ed8; }
+    .camera-btn-capture:active { background:#1e40af; transform:scale(0.98); }
+    .camera-actions { display:flex; gap:12px; margin-top:16px; }
+    .camera-flash { position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; z-index:10; }
+    .camera-flash.flash { animation:cameraFlash 200ms ease-out; }
+    @keyframes cameraFlash { 0%{opacity:1} 100%{opacity:0} }
+    .media-preview-modal { position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.86); }
+    .media-preview-image { display: block; max-width: 100%; max-height: calc(100vh - 32px); object-fit: contain; border-radius: 10px; }
+    .media-preview-close { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,.65); color: white; font-size: 30px; line-height: 1; cursor: pointer; }
+    .media-preview-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,.65); color: white; font-size: 28px; line-height: 1; cursor: pointer; z-index: 10; }
+    .media-preview-prev { left: 12px; }
+    .media-preview-next { right: 12px; }
+    .media-preview-nav:disabled { opacity: 0.4; cursor: default; }
+    .media-preview-counter { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.65); color: white; padding: 4px 10px; border-radius: 20px; font-size: 13px; z-index: 10; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div class="loading" id="loadingScreen">
+    <div class="spinner"></div>
+    <span>${t('Loading form...')}</span>
+    <div id="loadingProgress" style="font-size:12px;color:#6b7280;margin-top:8px;min-height:16px"></div>
+  </div>
+
+  <div style="display:none" id="formContent">
+    <!-- Top sync status bar -->
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:white;border-radius:8px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,0.05)">
+      <div style="display:flex;align-items:center;gap:12px">
+        <div style="font-weight:600;color:#1a1a2e">${t('Task Completion Form')}</div>
+        <div class="sync-indicator" id="syncIndicator">
+          <span class="dot"></span>
+          <span id="syncText">${t('Ready')}</span>
+        </div>
+      </div>
+      <div style="font-size:12px;color:#6b7280" id="offlineBadge"></div>
+      <button id="langToggleBtn" class="reset-btn" onclick="setLang(currentLang === 'en' ? 'es' : 'en')" title="Toggle language English/Spanish">🇪🇸 ES</button>
+      <button class="reset-btn" onclick="resetFormToZero()" title="${t('Reset form to 0 — deletes all technician media and entries, keeps original issue details')}">${t('Reset to 0')}</button>
+    </div>
+
+    <!-- DIAGNOSTIC PANEL -->
+    <div id="diagnosticPanel" class="card" style="margin-bottom:16px;display:none">
+      <div class="card-header" style="cursor:pointer" onclick="toggleDiagnostic()">
+        <div class="card-title" style="font-size:14px;display:flex;align-items:center;gap:8px">
+          🔧 ${t('Diagnostics')}
+          <span id="diagnosticBadge" style="background:#ef4444;color:white;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;display:none">0</span>
+        </div>
+        <span class="collapsible-chevron" id="diagnosticChevron">▼</span>
+      </div>
+      <div class="collapsible-content" id="diagnosticContent" style="max-height:0;overflow:hidden;transition:max-height 0.3s ease">
+        <div id="diagnosticLog" style="font-family:monospace;font-size:11px;line-height:1.5;color:#1a1a2e"></div>
+        <div style="margin-top:8px;display:flex;gap:8px">
+          <button class="btn secondary" style="font-size:12px;padding:6px 12px" onclick="clearDiagnostics()">${t('Clear')}</button>
+          <button class="btn secondary" style="font-size:12px;padding:6px 12px" onclick="copyDiagnostics()">${t('Copy')}</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="status-bar" id="statusBar"></div>
+
+    <!-- HEADER: PROPERTY & UNIT INFO -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">📍 ${t('Job Details')}</div>
+      </div>
+      <div class="field">
+        <label>${t('Address')} <span class="required-badge">*</span></label>
+        <div class="static-field" id="addressDisplay"></div>
+        <input type="hidden" id="address" readonly>
+      </div>
+      <div class="field">
+        <label>${t('Important Notes')}</label>
+        <textarea readonly class="readonly-field"></textarea>
+      </div>
+      <div class="field">
+        <label>${t('Access Info')}</label>
+        <textarea readonly class="readonly-field"></textarea>
+      </div>
+    </div>
+
+    <!-- UNIT ARRIVAL PHOTO -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">📸 ${t('Unit Arrival Photo')} <span class="required-badge">*</span></div>
+      </div>
+      <div class="field">
+        <label>${t('Unit Number Photo')} <span style="font-weight:normal;color:#6b7280;">(Camera only)</span></label>
+        <div class="photo-upload required-camera" id="unitPhotoUpload" onclick="openCameraCapture()">
+          <span class="camera-badge">${t('CAMERA')}</span>
+          <div class="upload-text" id="unitPhotoText">${t('Tap to take unit number photo')}</div>
+        </div>
+        <div class="media-grid" id="unitPhotoPreview"></div>
+        <div class="locked-hint" id="unitPhotoHint">${t('All task timers locked until unit photo is captured')}</div>
+      </div>
+    </div>
+
+    <!-- ACCESS LOG -->
+    <div class="card" id="accessLogCard" style="display:none">
+      <div class="card-header">
+        <div class="card-title">🚪 ${t('Access Log')}</div>
+      </div>
+      <div id="accessLogContainer"></div>
+      <button class="btn secondary" onclick="addTripAccess()" style="width:auto;margin-top:8px" id="addTripBtn">${t('+ Add Trip')}</button>
+    </div>
+
+    <!-- TASKS - COLLAPSIBLE SECTIONS -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">📋 ${t('Assigned Tasks')}</div>
+      </div>
+      <div id="tasksContainer"></div>
+    </div>
+
+    <!-- SUPPLY RUNS (GLOBAL) -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">📦 ${t('Supply Runs (Global)')}</div>
+      </div>
+      <div id="globalSupplyRuns"></div>
+      <button class="btn secondary" onclick="addGlobalSupplyRun()" style="width:auto;margin-top:8px" id="addGlobalSupplyBtn">${t('+ Supply Run')}</button>
+    </div>
+
+    <!-- SUBMIT -->
+    <div class="card">
+      <div class="btn-row">
+        <button class="btn primary" onclick="submitForm()" id="submitBtn" disabled>${t('Generate & Send PDF Report')}</button>
+      </div>
+      <p style="font-size:12px;color:#6b7280;text-align:center;margin-top:12px" id="submitHint">Required per task: Status + Issue Description + Issue Photo(s). Take unit photo first.</p>
+      <div id="pdfError" class="pdf-error" style="display:none;">
+        <div style="font-size:11px;color:#ef4444;font-weight:600;margin-bottom:6px">${t('PDF Generation Error')}</div>
+        <div id="pdfErrorMsg" style="font-size:12px;color:#ef4444;"></div>
+        <button class="btn secondary" type="button" onclick="document.getElementById('pdfError').style.display='none'" style="font-size:11px;padding:4px 12px;margin-top:6px">${t('Dismiss')}</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="camera-modal hidden" id="cameraModal" role="dialog" aria-modal="true" aria-labelledby="cameraModalTitle">
+    <div class="camera-modal-card">
+      <h2 id="cameraModalTitle" style="margin:0 0 12px;font-size:18px">${t('Take unit number photo')}</h2>
+      <video id="cameraPreview" class="camera-preview" autoplay playsinline muted></video>
+      <canvas id="cameraCanvas" class="hidden"></canvas>
+      <div class="btn-row">
+        <button class="btn secondary" type="button" onclick="closeCameraCapture()">${t('Cancel')}</button>
+        <button class="btn primary" type="button" onclick="captureUnitPhoto()" id="captureUnitPhotoBtn">${t('Take photo')}</button>
+      </div>
+      <div id="cameraError" style="color:#b91c1c;font-size:12px;margin-top:8px"></div>
+    </div>
+  </div>
+
+  <!-- Custom Camera Modal for Issue/Work Photos (multiple photos per session) -->
+  <div class="camera-modal hidden" id="mediaCameraModal" role="dialog" aria-modal="true" aria-labelledby="mediaCameraModalTitle">
+    <div class="camera-modal-card">
+      <div class="camera-modal-header">
+        <button type="button" class="camera-btn camera-btn-close" onclick="cancelMediaCamera()" aria-label="Cancel, delete all photos">×</button>
+        <h2 id="mediaCameraModalTitle" style="margin:0;font-size:18px">${t('Take photos')}</h2>
+        <button type="button" class="camera-btn camera-btn-delete" onclick="deleteLastMediaPhoto()" aria-label="Delete last photo">🗑️</button>
+      </div>
+      <div id="mediaCameraCount" style="font-size:12px;color:#6b7280;text-align:center;margin-bottom:8px">${t('0 photos')}</div>
+      <video id="mediaCameraPreview" class="camera-preview" autoplay playsinline muted></video>
+      <div id="mediaCameraFlash" class="camera-flash"></div>
+      <canvas id="mediaCameraCanvas" class="hidden"></canvas>
+      <div class="btn-row camera-actions">
+        <button class="btn camera-btn-cancel" type="button" onclick="closeMediaCameraKeepPhotos()">${t('Finish')}</button>
+        <button class="btn camera-btn-capture" type="button" onclick="captureMediaPhoto()" id="captureMediaPhotoBtn">${t('Capture')}</button>
+      </div>
+      <div id="mediaCameraError" style="color:#b91c1c;font-size:12px;margin-top:8px"></div>
+    </div>
+  </div>
+
+  <div class="media-preview-modal hidden" id="mediaPreviewModal" role="dialog" aria-modal="true" aria-label="Photo preview" onclick="if (event.target === this) closeMediaPreview()">
+    <button class="media-preview-close" type="button" aria-label="Close photo preview" onclick="closeMediaPreview()">×</button>
+    <button id="mediaPreviewPrev" class="media-preview-nav media-preview-prev" onclick="previewPrev()">‹</button>
+    <img id="mediaPreviewImage" class="media-preview-image" src="" alt="Preview" />
+    <button id="mediaPreviewNext" class="media-preview-nav media-preview-next" onclick="previewNext()">›</button>
+    <div class="media-preview-counter" id="mediaPreviewCounter"></div>
+  </div>
+
+  <script>
+    // ===== CONFIG & STATE =====
+    const params = new URLSearchParams(window.location.search);
+    const CONFIG = {
+      techName: params.get('tech') || '',
+      propertyName: params.get('property') || '',
+      address: params.get('address') || '',
+      unitNumber: params.get('unit') || '',
+      chatId: params.get('chatId') || '',
+      taskIds: params.get('taskIds') ? params.get('taskIds').split(',') : [],
+      taskTitles: params.get('titles') ? decodeURIComponent(params.get('titles')).split('|') : [],
+      taskTrades: params.get('trades') ? decodeURIComponent(params.get('trades')).split('|') : [],
+      importantNotes: params.get('importantNotes') || '',
+      accessInfo: params.get('accessInfo') || '',
+      signature: params.get('sig') || '',
+      expiration: params.get('exp') || '',
+      webhookUrl: '/api/send-pdf',
+      statusUrl: '/api/send-status',
+      syncUrl: '/api/sync-media',
+      folderUrl: '/api/ensure-folder',
+      deleteUrl: '/api/delete-media',
+      mediaDownloadUrl: '/api/media/download',
+      maxBatchSize: 5,
+      batchDelay: 30000,
+      thumbMaxSize: 200,
+      thumbQuality: 0.7,
+      imageCompressionThreshold: 1024 * 1024,
+      imageCompressionTarget: 2 * 1024 * 1024,
+      imageCompressionQuality: 0.88,
+      imageCompressionMinQuality: 0.25
+    };
+
+    const DEMO_TASKS = [
+      { id: '1', title: 'AC Repair — Compressor Not Starting', trade: 'HVAC' },
+      { id: '2', title: 'Pest Control — Quarterly Treatment', trade: 'Pest Control' },
+      { id: '3', title: 'Leak Check — Ceiling Stain Bathroom', trade: 'Plumbing' }
+    ];
+
+    const tasks = (CONFIG.taskIds.length && CONFIG.taskTitles.length && CONFIG.taskTrades.length)
+      ? CONFIG.taskIds.map((id, i) => ({ id, title: CONFIG.taskTitles[i] || `Task ${id}`, trade: CONFIG.taskTrades[i] || 'General' }))
+      : DEMO_TASKS;
+
+    // State
+    let unitPhoto = null; // { blob, dataUrl, thumbDataUrl, driveFileId, driveUrl, syncStatus, tempId }
+    let tripAccess = []; // [{ tripNumber, waitStart, entryTime, waitMinutes, method, tenantStatus }]
+    let taskStates = {}; // taskId -> { issueDesc, issueMedia[], workMedia[], materials, notes, timer, supplyRuns[] }
+    // Pre-fill test issue descriptions for common task IDs
+    const TEST_ISSUE_DESCRIPTIONS = {
+      '12345678': 'AC unit not cooling, compressor cycling on/off frequently',
+      '11111111': 'Kitchen sink leaking from faucet base, water pooling under cabinet',
+      '22222222': 'Electrical outlet sparking when plugging in appliances',
+      '77777777': 'Bathroom exhaust fan making loud noise, not venting properly',
+      '99999999': 'HVAC system blowing warm air instead of cool',
+    };
+    let uploadQueue = [];
+    let isSyncing = false;
+    let serverTimeOffset = 0;
+    let serverTimeZone = null;
+    let driveFolderPath = null;
+    let tripNumber = 1;
+    let folderCreatedAt = null;
+    const taskFolderPaths = new Map();   // taskId -> Drive folder path
+    const taskTripNumbers = new Map();   // taskId -> trip number
+    let sharedStateModifiedTime = null;
+    let sharedStateSavedAt = 0;
+    let sharedStateReady = false;
+    let sharedStateDirty = false;
+    let sharedStateWriteInFlight = false;
+    let sharedWriteRetryTimer = null;
+    let sharedWriteTimer = null;
+    let db = null;
+    let activeTimerId = null;
+    const STORE_NAME = 'formData';
+
+    // ===== Language / i18n =====
+    let currentLang = 'en'; // 'en' | 'es'
+
+    const ES = {
+      // Header
+      'Task Completion Form': 'Formulario de Completado de Tareas',
+      'Ready': 'Listo',
+      'Reset to 0': 'Reiniciar a 0',
+      // Job Details
+      'Job Details': 'Detalles del Trabajo',
+      'Technician:': 'Técnico:',
+      'Property:': 'Propiedad:',
+      'Address:': 'Dirección:',
+      'Unit:': 'Unidad:',
+      'Trip:': 'Viaje:',
+      'Generated:': 'Generado:',
+      // Access Log
+      'Access Log': 'Registro de Acceso',
+      'Entry:': 'Entrada:',
+      'Waited:': 'Esperó:',
+      'Method:': 'Método:',
+      'Status:': 'Estado:',
+      'Trip': 'Viaje',
+      'Answered': 'Contestó',
+      'No Answer': 'No contestó',
+      'Not Home': 'No estaba en casa',
+      'Refused': 'Rehusó',
+      'Not completed': 'No completado',
+      // Task sections
+      'Issue Description': 'Descripción del Problema',
+      'Before Photos': 'Fotos Antes',
+      'After Photos': 'Fotos Después',
+      'Materials Used': 'Materiales Usados',
+      'Technician Notes': 'Notas del Técnico',
+      // Summary
+      'Job Summary': 'Resumen del Trabajo',
+      'Total Tasks': 'Total de Tareas',
+      'Completed': 'Completadas',
+      'Pending / Incomplete': 'Pendientes / Incompletas',
+      'Total Time': 'Tiempo Total',
+      'Wait Time': 'Tiempo de Espera',
+      'Photos': 'Fotos',
+      'Task Status & Time Breakdown': 'Estado y Tiempo de Tareas',
+      'Waiting / Access Time': 'Tiempo de Espera / Acceso',
+      'Total wait time across all trips:': 'Tiempo total de espera en todos los viajes:',
+      'min waited': 'min esperó',
+      'Materials / Supplies Used': 'Materiales / Suministros Usados',
+      'Drive Folder:': 'Carpeta de Drive:',
+      'Technician Sign-off': 'Firma del Técnico',
+      'Generated by Task Completion Form - Professional Maintenance Report': 'Generado por Formulario de Completado de Tareas - Reporte de Mantenimiento Profesional',
+      'Page': 'Página',
+      'of': 'de',
+      // Buttons
+      'Take photo (multi)': 'Tomar foto (múltiple)',
+      'Take photo': 'Tomar foto',
+      'Choose files': 'Elegir archivos',
+      '+ Supply Run': '+ Viaje de Suministros',
+      'Start': 'Iniciar',
+      'Stop': 'Detener',
+      // Placeholders
+      'Describe the problem found...': 'Describa el problema encontrado...',
+      'Instructions for what to do...': 'Instrucciones de qué hacer...',
+      'List materials, parts, supplies used... (optional)': 'Liste materiales, partes, suministros usados... (opcional)',
+      'Describe what was done...': 'Describa lo que se hizo...',
+      // Status labels
+      'Work Notes': 'Notas de Trabajo',
+      'Status': 'Estado',
+      'COMPLETED': 'COMPLETADO',
+      'PARTIAL': 'PARCIAL',
+      'BLOCKED': 'BLOQUEADO',
+      'NOT NEEDED': 'NO NECESARIO',
+      'Select status': 'Seleccionar estado',
+      'BLOCKED / Cannot Complete': 'Bloqueado / No se puede completar',
+      // Job details card
+      'Job Details': 'Detalles del Trabajo',
+      'Address': 'Dirección',
+      'Important Notes': 'Notas Importantes',
+      'Access Info': 'Información de Acceso',
+      'Unit Arrival Photo': 'Foto de Llegada de la Unidad',
+      'Unit Number Photo': 'Foto de Número de Unidad',
+      'Tap to take unit number photo': 'Toca para tomar foto del número de unidad',
+      // Access log card
+      'Access Log': 'Registro de Acceso',
+      'Assigned Tasks': 'Tareas Asignadas',
+      'Supply Runs (Global)': 'Viajes de Suministros (Global)',
+      'Waiting since': 'Esperando desde',
+      'Entry Time': 'Hora de Entrada',
+      'Wait Time': 'Tiempo de Espera',
+      'Tenant Status': 'Estado del Inquilino',
+      'Wait Time (minutes)': 'Tiempo de Espera (minutos)',
+      // Task card sections
+      'Issue / Problem': 'Problema',
+      'Technician Instructions': 'Instrucciones del Técnico',
+      'Work Performed': 'Trabajo Realizado',
+      'Add before photos/videos': 'Agregar fotos/videos antes',
+      'Add after photos/videos': 'Agregar fotos/videos después',
+      // Diagnostics
+      'Diagnostics': 'Diagnósticos',
+      'Clear': 'Limpiar',
+      'Copy': 'Copiar',
+      // Camera modal titles
+      'Take unit number photo': 'Tomar foto del número de unidad',
+      'Take photos': 'Tomar fotos',
+      // Loading / status text
+      'Loading form...': 'Cargando formulario...',
+      'CAMERA': 'CÁMARA',
+      'VIDEO': 'VIDEO',
+      // Locked hint
+      'All task timers locked until unit photo is captured': 'Todos los temporizadores están bloqueados hasta capturar la foto de la unidad',
+      // PDF error header
+      'PDF Generation Error': 'Error al generar PDF',
+      // Reset button
+      'Reset to 0': 'Reiniciar a 0',
+      'Reset form to 0 — deletes all technician media and entries, keeps original issue details': 'Reiniciar a 0 — elimina todos los medios y entradas del técnico, conserva los detalles del problema originales',
+      // Access log additional
+      'Access not recorded': 'Acceso no registrado',
+      'Start Timer': 'Iniciar Temporizador',
+      'Got Access': 'Acceso Obtenido',
+      'No Answer': 'No Contestó',
+      'Refused Access': 'Acceso Rehusado',
+      'Ask to Reschedule': 'Pedir Reprogramar',
+      // Status options in dropdown
+      'Answered': 'Contestó',
+      'Not Home': 'No Estaba en Casa',
+      // Supply run button
+      '+ Supply Run': '+ Viaje de Suministros',
+      'Returned': 'Devuelto',
+      'Generate & Send PDF Report': 'Generar y Enviar Reporte de PDF',
+      // Access log outcome labels
+      'Tenant Refused': 'Inquilino Rehusó',
+      'Rescheduled': 'Reprogramado',
+      // Confirm dialog
+      'No access gained?': '¿No se obtuvo acceso?',
+      'OK = No Answer (waited 5+ min)': 'Aceptar = No Contestó (esperó 5+ min)',
+      'Cancel = Tenant Refused': 'Cancelar = Inquilino Rehusó',
+      // Camera messages
+      'Camera capture is unavailable in this browser. Open the form over HTTPS on the phone.': 'La captura de cámara no está disponible en este navegador. Abra el formulario sobre HTTPS en el teléfono.',
+      'Camera permission is required for the unit number photo.': 'Se requiere permiso de cámara para la foto del número de unidad.',
+      'Camera permission is required.': 'Se requiere permiso de cámara.',
+      'Unit photo captured ✓': 'Foto de la unidad capturada ✓',
+      'Unit photo captured — task timers enabled': 'Foto de la unidad capturada — temporizadores de tareas habilitados',
+      'Tap to take unit number photo': 'Toca para tomar foto del número de unidad',
+      'All task timers locked until unit photo is captured and access gained': 'Todos los temporizadores de tareas están bloqueados hasta capturar la foto de la unidad y obtener acceso',
+      'Take unit photo to enable submission': 'Tome la foto de la unidad para habilitar el envío',
+      'Gain access (click Got Access) or record no-access outcome for all trips': 'Obtenga acceso (haga clic en Acceso Obtenido) o registre el resultado de no acceso para todos los viajes',
+      'Complete access log for all trips (entry time + tenant status)': 'Complete el registro de acceso para todos los viajes (hora de entrada + estado del inquilino)',
+      'All tasks complete — ready to submit': 'Todas las tareas completas — listo para enviar',
+      'Missing: ': 'Faltante: ',
+      'Generating PDF…': 'Generando PDF…',
+      'Report Sent': 'Reporte Enviado',
+      'Error — Retry': 'Error — Reintentar',
+      // Offline / status
+      '📴 Offline Mode': '📴 Modo Sin Conexión',
+      'queued': 'en cola',
+      'file(s)...': 'archivo(s)...',
+      'file(s)': 'archivo(s)',
+      'reference file(s)': 'archivo(s)',
+      'Drive folder is not ready': 'La carpeta de Drive no está lista',
+      'Drive folder was not created': 'La carpeta de Drive no se pudo crear',
+      'Drive folder unavailable — open the form with valid task details': 'Carpeta de Drive no disponible — abra el formulario con detalles de tarea válidos',
+      // Camera modal titles
+      'Take Before Photos': 'Tomar Fotos Antes',
+      'Take Work Photos': 'Tomar Fotos Después',
+      '0 photos': '0 fotos',
+      '(Reference)': '(Referencia)',
+      '(Your Photos)': '(Tus Fotos)',
+      'Videos': 'Vídeos',
+    };
+
+    const STATUS_LABELS_ES = {
+      'completed': 'Completado',
+      'partial': 'Parcial',
+      'blocked': 'Bloqueado',
+      'not_needed': 'No necesario',
+      'Not set': 'No definido',
+    };
+
+    function t(key) {
+      if (currentLang === 'es') return ES[key] || key;
+      return key;
+    }
+
+    // Map of text nodes → translation keys for dynamic language switching
+    const translationMap = new Map();
+
+    // Translate all ${t('key')} patterns in the static HTML DOM
+    function translateDOM() {
+      const tPattern = /\$\{t\('([^']+)'\)\}/g;
+      const walker = document.createTreeWalker(
+        document.body,
+        NodeFilter.SHOW_TEXT,
+        null,
+        false
+      );
+      const textNodes = [];
+      let node;
+      while ((node = walker.nextNode())) textNodes.push(node);
+      textNodes.forEach((textNode) => {
+        const matches = textNode.textContent.match(tPattern);
+        if (matches) {
+          const newText = textNode.textContent.replace(tPattern, (match, key) => {
+            translationMap.set(textNode, key);
+            return t(key);
+          });
+          textNode.textContent = newText;
+        }
+      });
+    }
+
+    function setLang(lang) {
+      currentLang = lang;
+      const btn = document.getElementById('langToggleBtn');
+      if (btn) btn.textContent = lang === 'es' ? '🇺🇸 EN' : '🇪🇸 ES';
+      if (lang === 'es') {
+        preloadTaskTranslations(tasks).then(() => {
+          renderTasks();
+          renderAccessLog();
+          // Update all previously translated text nodes
+          translationMap.forEach((key, textNode) => {
+            textNode.textContent = t(key);
+          });
+        });
+      } else {
+        renderTasks();
+        renderAccessLog();
+        // Update all previously translated text nodes
+        translationMap.forEach((key, textNode) => {
+          textNode.textContent = t(key);
+        });
+      }
+    }
+
+    // ===== Translation caches =====
+    // Task data cache: taskId -> { issueDescEs, technicianActionsEs }
+    const taskTranslationCache = new Map();
+    // General text cache: "${sourceLang}|${targetLang}|${text}" -> translated text
+    const generalTranslationCache = new Map();
+
+    async function translateTextViaAPI(text, targetLang = 'es', sourceLang = 'en') {
+      if (!text || typeof text !== 'string' || text.trim().length === 0) return text;
+      const cacheKey = `${sourceLang}|${targetLang}|${text}`;
+      if (generalTranslationCache.has(cacheKey)) return generalTranslationCache.get(cacheKey);
+      try {
+        const resp = await fetch(CONFIG.webhookUrl.replace(/\/+$/, '') + '/api/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, targetLang, sourceLang })
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          const translated = data.success && data.translatedText ? data.translatedText : text;
+          generalTranslationCache.set(cacheKey, translated);
+          return translated;
+        }
+      } catch (e) {
+        console.warn('Translation API error:', e.message);
+      }
+      return text;
+    }
+
+    async function preloadTaskTranslations(taskList) {
+      if (currentLang !== 'es') return;
+      for (const task of taskList) {
+        const ts = taskStates && taskStates[task.id] ? taskStates[task.id] : {};
+        const issueDesc = ts.issueDesc || '';
+        const technicianActions = ts.technicianActions || '';
+        if (issueDesc) {
+          const translated = await translateTextViaAPI(issueDesc, 'es', 'en');
+          if (!taskTranslationCache.has(task.id)) taskTranslationCache.set(task.id, {});
+          taskTranslationCache.get(task.id).issueDescEs = translated;
+        }
+        if (technicianActions) {
+          const translated = await translateTextViaAPI(technicianActions, 'es', 'en');
+          if (!taskTranslationCache.has(task.id)) taskTranslationCache.set(task.id, {});
+          taskTranslationCache.get(task.id).technicianActionsEs = translated;
+        }
+      }
+    }
+    const DB_NAME = 'TaskFormDB';
+    // Keep recovery data isolated between different jobs opened in this browser.
+    function getFormStateKey() {
+      const context = JSON.stringify([CONFIG.propertyName, CONFIG.unitNumber, [...CONFIG.taskIds].sort()]);
+      return `taskFormState:${encodeURIComponent(context)}`;
+    }
+    const FORM_STATE_KEY = getFormStateKey();
+    // file:// has no backend; localhost may still have the Express backend.
+    const IS_FILE_MODE = location.protocol === 'file:';
+    let backendAvailable = !IS_FILE_MODE && navigator.onLine !== false;
+    let IS_OFFLINE = IS_FILE_MODE || navigator.onLine === false;
+
+    // Debounced save to batch rapid state changes (e.g., typing in textareas)
+    let saveStateDebounceTimer = null;
+    const SAVE_DEBOUNCE_MS = 1000;
+    function scheduleSaveState() {
+      clearTimeout(saveStateDebounceTimer);
+      saveStateDebounceTimer = setTimeout(() => {
+        saveStateDebounceTimer = null;
+        saveState();
+      }, SAVE_DEBOUNCE_MS);
+    }
+    function flushSaveState() {
+      if (saveStateDebounceTimer) {
+        clearTimeout(saveStateDebounceTimer);
+        saveStateDebounceTimer = null;
+        saveState();
+      }
+    }
+
+    // Flush pending debounced save on page unload
+    window.addEventListener('beforeunload', flushSaveState);
+
+    // Diagnostic panel
+    let diagnosticCount = 0;
+    function addDiagnostic(operation, error, details = {}) {
+      diagnosticCount++;
+      const panel = document.getElementById('diagnosticPanel');
+      const badge = document.getElementById('diagnosticBadge');
+      const log = document.getElementById('diagnosticLog');
+      if (panel) panel.style.display = 'block';
+      if (badge) { badge.textContent = diagnosticCount; badge.style.display = 'inline-block'; }
+      const entry = document.createElement('div');
+      entry.style.cssText = 'padding:8px;border-bottom:1px solid #e5e7eb;background:#fafafa;margin:0 -16px;padding-left:16px;padding-right:16px';
+      const time = new Date().toLocaleTimeString();
+      const errMsg = error?.message || error?.toString() || 'Unknown error';
+      const stack = error?.stack ? '\n' + error.stack.split('\n').slice(0, 3).join('\n') : '';
+      entry.innerHTML = `<strong>[${time}] ${operation}</strong><br><span style="color:#b91c1c">${errMsg}</span>${stack ? '<br><span style="color:#6b7280;font-size:10px">' + stack.replace(/\n/g, '<br>') + '</span>' : ''}${details.request ? '<br><span style="color:#374151;font-size:10px">Request: ' + JSON.stringify(details.request).slice(0, 200) + '</span>' : ''}${details.response ? '<br><span style="color:#374151;font-size:10px">Response: ' + JSON.stringify(details.response).slice(0, 200) + '</span>' : ''}`;
+      if (log) log.insertBefore(entry, log.firstChild);
+      console.error(`[DIAG] ${operation}:`, error, details);
+    }
+    function toggleDiagnostic() {
+      const content = document.getElementById('diagnosticContent');
+      const chevron = document.getElementById('diagnosticChevron');
+      if (content && chevron) {
+        const isOpen = content.style.maxHeight && content.style.maxHeight !== '0px';
+        content.style.maxHeight = isOpen ? '0px' : content.scrollHeight + 'px';
+        chevron.style.transform = isOpen ? 'rotate(0deg)' : 'rotate(180deg)';
+      }
+    }
+    function clearDiagnostics() {
+      const log = document.getElementById('diagnosticLog');
+      const badge = document.getElementById('diagnosticBadge');
+      const panel = document.getElementById('diagnosticPanel');
+      if (log) log.innerHTML = '';
+      if (badge) { badge.textContent = '0'; badge.style.display = 'none'; }
+      if (panel) panel.style.display = 'none';
+      diagnosticCount = 0;
+    }
+    function copyDiagnostics() {
+      const log = document.getElementById('diagnosticLog');
+      if (log) navigator.clipboard.writeText(log.innerText);
+    }
+
+    // Protected endpoints authenticate with the browser's existing same-origin
+    // session. Never put the server API key in URL parameters or public markup.
+    function getProtectedRequestOptions(options = {}) {
+      const opts = { ...options, credentials: 'include' };
+      if (CONFIG.signature) opts.headers = { ...opts.headers, 'x-signature': CONFIG.signature };
+      if (CONFIG.expiration) opts.headers = { ...opts.headers, 'x-expiration': CONFIG.expiration };
+      // Add ngrok Basic Auth header when on ngrok domain
+      if (location.hostname.includes('ngrok')) {
+        const auth = btoa('test:T5jMRCi0BnbM3CaDtRnR0xVP');
+        opts.headers = { ...opts.headers, 'Authorization': 'Basic ' + auth };
+      }
+      return opts;
+    }
+
+    // Init task states
+    tasks.forEach(t => {
+      taskStates[t.id] = {
+        issueDesc: TEST_ISSUE_DESCRIPTIONS[t.id] || '',
+        technicianActions: '',
+        issueMedia: [],
+        workMedia: [],
+        materials: '',
+        notes: '',
+        status: '',
+        timer: { start: null, elapsed: 0, interval: null },
+        supplyRuns: []
+      };
+    });
+    window.globalSupplyRuns = [];
+
+    function setConnectivity(offline) {
+      if (IS_FILE_MODE) return;
+      IS_OFFLINE = offline;
+      backendAvailable = !offline;
+      if (offline) {
+        updateSyncIndicator('offline', 'Offline — queued locally');
+        document.getElementById('offlineBadge').textContent = t('📴 Offline Mode');
+      } else {
+        document.getElementById('offlineBadge').textContent = '';
+        updateSyncIndicator('syncing', 'Back online — syncing');
+        ensureDriveFolder().then(flushUploadQueue).catch(() => {});
+      }
+    }
+
+    // ===== TEST DATA: Pre-filled issue briefings (permanently filled, not editable by technician) =====
+    const TEST_ISSUE_BRIEFINGS = {
+      '12999998': { // Electrical — Breaker Panel Clicking
+        issueDesc: 'Repeated clicking sound from breaker panel; intermittent power to far-left living-room outlets and modem/router; refrigerator loses power when the affected breaker is off; no burning odor or smoke observed.',
+        technicianActions: 'Inspect the breaker panel and affected circuit; tighten or replace any loose or corroded connections; test and replace the faulty breaker if necessary; repair any damaged wiring; verify continuous power to all affected outlets, modem, and refrigerator; confirm panel operates without clicking.',
+        issueMedia: []
+      },
+      '12999999': { // Electrical — Living Room Power Loss
+        issueDesc: 'Living-room outlets and modem/router lose power intermittently; refrigerator cycles off when breaker trips; clicking noise from panel suggests faulty breaker; no visible damage or burning smell.',
+        technicianActions: 'Replace faulty breaker; tighten all connections in panel; test outlets and appliances for steady power; verify refrigerator and modem/router remain powered; confirm no further clicking or intermittent outages.',
+        issueMedia: []
+      },
+      '1': { // AC Repair (demo)
+        issueDesc: 'Tenant reports AC unit not cooling. Compressor attempts to start but trips breaker after 3 seconds. Suspected capacitor or compressor failure. Check electrical connections and refrigerant pressure.',
+        technicianActions: 'Inspect capacitor and compressor; check electrical connections and refrigerant pressure; replace faulty components as needed; verify proper cooling operation.',
+        issueMedia: [
+          { tempId: 'issue-briefing-1-1', thumbDataUrl: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIiB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzZiNzI4MCIgc3Ryb2tlLXdpZHRoPSIxLjUiPjxyZWN0IHg9IjIiIHk9IjIiIHdpZHRoPSIyMCIgaGVpZ2h0PSIxNiIgcng9IjIiLz48cGF0aCBkPSJNMTAgOGw4IDQtOCA0Vjh6Ii8+PC9zdmc+', syncStatus: 'synced', driveUrl: 'https://drive.google.com/file/d/1example1/view', isBriefing: true },
+          { tempId: 'issue-briefing-1-2', thumbDataUrl: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIiB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzZiNzI4MCIgc3Ryb2tlLXdpZHRoPSIxLjUiPjxyZWN0IHg9IjIiIHk9IjIiIHdpZHRoPSIyMCIgaGVpZ2h0PSIxNiIgcng9IjIiLz48cGF0aCBkPSJNMTAgOGw4IDQtOCA0Vjh6Ii8+PC9zdmc+', syncStatus: 'synced', driveUrl: 'https://drive.google.com/file/d/1example2/view', isBriefing: true }
+        ]
+      },
+      '2': { // Pest Control (demo)
+        issueDesc: 'Quarterly pest control treatment required. Tenant reported ants in kitchen and spiders in bathroom. Standard interior/exterior treatment needed. Pet-friendly products requested.',
+        technicianActions: 'Perform quarterly interior/exterior pest control treatment using pet-friendly products; focus on kitchen and bathroom areas; report any findings.',
+        issueMedia: [
+          { tempId: 'issue-briefing-2-1', thumbDataUrl: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIiB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzZiNzI4MCIgc3Ryb2tlLXdpZHRoPSIxLjUiPjxyZWN0IHg9IjIiIHk9IjIiIHdpZHRoPSIyMCIgaGVpZ2h0PSIxNiIgcng9IjIiLz48cGF0aCBkPSJNMTAgOGw4IDQtOCA0Vjh6Ii8+PC9zdmc+', syncStatus: 'synced', driveUrl: 'https://drive.google.com/file/d/1example3/view', isBriefing: true }
+        ]
+      },
+      '3': { // Leak Check (demo)
+        issueDesc: 'Ceiling stain in bathroom reported. Possible leak from upstairs unit or roof. Need to inspect bathroom ceiling, check upstairs bathroom plumbing, and test for active moisture.',
+        technicianActions: 'Inspect bathroom ceiling for stains; check upstairs bathroom plumbing; test for active moisture; identify and repair leak source.',
+        issueMedia: [
+          { tempId: 'issue-briefing-3-1', thumbDataUrl: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIiB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzZiNzI4MCIgc3Ryb2tlLXdpZHRoPSIxLjUiPjxyZWN0IHg9IjIiIHk9IjIiIHdpZHRoPSIyMCIgaGVpZ2h0PSIxNiIgcng9IjIiLz48cGF0aCBkPSJNMTAgOGw4IDQtOCA0Vjh6Ii8+PC9zdmc+', syncStatus: 'synced', driveUrl: 'https://drive.google.com/file/d/1example4/view', isBriefing: true }
+        ]
+      },
+      '12000001': { // HVAC — Test Task One
+        issueDesc: 'Test issue: air handler not blowing cold air; thermostat calls for cooling but no airflow from vents; filter appears dirty; breaker not tripped.',
+        technicianActions: 'Replace air filter; inspect blower motor and capacitor; check thermostat wiring; verify airflow and cooling at all vents; confirm system operates correctly.',
+        issueMedia: []
+      },
+      '12000002': { // Pest Control — Test Task Two
+        issueDesc: 'Test issue: tenant reports cockroaches in kitchen cabinets and under sink; no prior treatment on record; request pet-safe treatment.',
+        technicianActions: 'Inspect kitchen and bathroom for activity; apply pet-safe gel baits and crack-and-crevice treatment; advise tenant on sanitation; schedule follow-up.',
+        issueMedia: []
+      },
+      '12000005': { // HVAC — AC not cooling
+        issueDesc: 'AC not cooling — tenant reports warm air from vents, thermostat set to cool but system not cycling on. Possible capacitor, contactor, or refrigerant issue.',
+        technicianActions: 'Inspect capacitor and contactor; check refrigerant pressure; verify thermostat wiring; test system cooling operation; confirm proper airflow at all vents.',
+        issueMedia: []
+      },
+      '12000006': { // Plumbing — Kitchen faucet dripping
+        issueDesc: 'Kitchen faucet dripping constantly — tenant reports leak at spout even when handle fully closed. Possible worn cartridge or O-ring.',
+        technicianActions: 'Shut off water under sink; disassemble faucet; replace cartridge and O-rings; reassemble and test for leaks; verify hot and cold operation.',
+        issueMedia: []
+      }
+    };
+
+    function applyTestBriefings() {
+      Object.entries(TEST_ISSUE_BRIEFINGS).forEach(([taskId, briefing]) => {
+        if (taskStates[taskId]) {
+          if (!taskStates[taskId].issueDesc) taskStates[taskId].issueDesc = briefing.issueDesc;
+          if (!taskStates[taskId].technicianActions) taskStates[taskId].technicianActions = briefing.technicianActions || '';
+          if (!taskStates[taskId].issueMedia || taskStates[taskId].issueMedia.length === 0) {
+            taskStates[taskId].issueMedia = briefing.issueMedia.map(m => ({ ...m }));
+          }
+        }
+      });
+    }
+
+    // ===== INIT =====
+    function showLoadingError(err) {
+      const el = document.getElementById('loadingProgress');
+      if (el) el.textContent = t('Error: ') + (err && err.message ? err.message : err);
+      const screen = document.getElementById('loadingScreen');
+      if (screen) screen.style.display = 'none';
+      const content = document.getElementById('formContent');
+      if (content) content.style.display = 'block';
+      console.error('Form load error:', err);
+    }
+
+    function showStatus(type, msg) {
+      const el = document.getElementById('loadingProgress');
+      if (el) el.textContent = msg;
+      console.log(`[Status ${type}]`, msg);
+    }
+
+    async function init() {
+      if (typeof document === 'undefined' || !document.getElementById) return;
+      if (!document.getElementById('loadingScreen') || !document.getElementById('formContent')) return;
+      function showProgress(msg) {
+        const el = document.getElementById('loadingProgress');
+        if (el) el.textContent = msg;
+        console.log('[Init]', msg);
+      }
+      try {
+        showProgress('Step 1: Opening database...');
+        await openDB();
+        showProgress('Step 2: Loading saved state...');
+        let hadSavedState = false;
+        try {
+          hadSavedState = await Promise.race([
+            loadState(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('loadState timeout')), 5000))
+          ]);
+        } catch (e) {
+          console.warn('Could not load saved state, starting fresh:', e.message);
+          hadSavedState = false;
+        }
+        showProgress('Step 3: Populating fields...');
+        populateStaticFields();
+        showProgress('Step 3a: IS_OFFLINE=', String(IS_OFFLINE), 'backendAvailable=', String(typeof backendAvailable !== 'undefined' ? backendAvailable : 'n/a'));
+
+        if (!IS_OFFLINE) {
+          const now = Date.now();
+          const twentyFourHours = 24 * 60 * 60 * 1000;
+          const folderAge = folderCreatedAt ? now - new Date(folderCreatedAt).getTime() : Infinity;
+          showProgress('Step 4: Drive folder check (age=' + folderAge + 'ms)...');
+          if (driveFolderPath && tripNumber && folderAge >= 0 && folderAge < twentyFourHours) {
+            showProgress('Step 4a: Restoring shared state from Drive...');
+            updateSyncIndicator('syncing', 'Restoring from Drive…');
+            hydrateSharedState().then(ready => {
+              if (ready) { startOnlineSync(); flushUploadQueue(); }
+            }).catch(err => {
+              console.warn('Drive restore failed:', err);
+              updateSyncIndicator('failed', 'Drive restore failed — local only');
+            });
+          } else {
+            showProgress('Step 4b: Creating Drive folder...');
+            updateSyncIndicator('syncing', 'Connecting to Drive…');
+            ensureDriveFolder().then(ready => {
+              showProgress('Step 4c: Drive folder result=' + String(ready));
+              if (ready) hydrateSharedState().then(hydrated => {
+                if (hydrated) { startOnlineSync(); flushUploadQueue(); }
+              });
+            }).catch(err => {
+              console.warn('Drive folder initialization failed:', err);
+              updateSyncIndicator('failed', 'Drive folder setup failed');
+            });
+          }
+        } else {
+          updateSyncIndicator('offline', 'Offline — local only');
+          document.getElementById('offlineBadge').textContent = t('📴 Offline Mode');
+        }
+
+        // Apply test briefings — fill any empty original issue info (never overwrites technician entries)
+        showProgress('Step 5: Applying test data...');
+        applyTestBriefings();
+
+        showProgress('Step 6: Rendering tasks...');
+        renderTasks();
+        renderUnitPhotoPreview();
+        renderAccessLog();
+        renderGlobalSupplyRuns();
+        showProgress('Step 7: Loading PDF library...');
+        try { await loadJsPDF(); } catch (e) { console.warn('PDF library unavailable: ' + e.message); }
+        showProgress('Step 8: Setup complete, hiding loading screen...');
+
+        window.addEventListener('beforeunload', async () => {
+          await flushSave();
+          if (!IS_OFFLINE) flushUploadQueue();
+        });
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden && !IS_OFFLINE) flushUploadQueue();
+        });
+        window.addEventListener('offline', () => setConnectivity(true));
+        window.addEventListener('online', () => setConnectivity(false));
+        checkSubmitReady();
+        showProgress('Step 9: Done. Showing form.');
+      } catch (err) {
+        showLoadingError(err);
+        throw err;
+      }
+
+      document.getElementById('loadingScreen').classList.add('hidden');
+      document.getElementById('formContent').style.display = 'block';
+      showProgress('Loading screen hidden, form visible.');
+    }
+
+    function updateSyncIndicator(state, text) {
+      const el = document.getElementById('syncIndicator');
+      const textEl = document.getElementById('syncText');
+      el.className = 'sync-indicator';
+      if (state === 'syncing') el.classList.add('syncing');
+      else if (state === 'synced') el.classList.add('synced');
+      else if (state === 'offline') { el.style.background = '#f3f4f6'; el.style.color = '#6b7280'; }
+      textEl.textContent = text;
+    }
+
+    // Periodic background sync
+    function startOnlineSync() {
+      if (IS_OFFLINE) return;
+      setInterval(() => {
+        if (!document.hidden) flushUploadQueue();
+      }, 30000);
+    }
+
+    function populateStaticFields() {
+      // Strip any existing "unit NNN" from address so it isn't duplicated when we append cleanly
+      let cleanAddress = (CONFIG.address || '').replace(/\s*unit\s*\d+/i, '').trim();
+      const fullAddress = cleanAddress + (CONFIG.unitNumber ? ` Unit ${CONFIG.unitNumber}` : '');
+      document.getElementById('addressDisplay').textContent = fullAddress || '—';
+      document.getElementById('address').value = fullAddress || '';
+    }
+
+    // ===== INDEXEDDB (with localStorage fallback) =====
+    function openDB() {
+      return new Promise((resolve) => {
+        if (IS_OFFLINE) {
+          resolve(null);
+          return;
+        }
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = e => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
+        };
+        req.onsuccess = e => { db = e.target.result; resolve(db); };
+        req.onerror = e => { console.warn('IndexedDB blocked, using localStorage'); resolve(null); };
+        // Timeout fallback - IndexedDB can hang in some browsers
+        setTimeout(() => {
+          console.warn('IndexedDB open timeout, using localStorage');
+          resolve(null);
+        }, 3000);
+      });
+    }
+
+    let pendingSave = Promise.resolve();
+    let sharedStateWriteRetries = 0;
+    const MAX_SHARED_STATE_WRITE_RETRIES = 3;
+
+    async function saveState() {
+      const savedAt = new Date(now()).toISOString();
+      const state = {
+        savedAt,
+        unitNumber: CONFIG.unitNumber,
+        unitPhoto: unitPhoto ? { dataUrl: unitPhoto.dataUrl, thumbDataUrl: unitPhoto.thumbDataUrl, driveFileId: unitPhoto.driveFileId, driveUrl: unitPhoto.driveUrl, syncStatus: unitPhoto.syncStatus, tempId: unitPhoto.tempId, fileName: unitPhoto.file?.name || unitPhoto.fileName, type: unitPhoto.file?.type || unitPhoto.type } : null,
+        // New trip-based access log
+        tripAccess: (typeof tripAccess !== 'undefined' ? tripAccess : []).map(t => ({ ...t })),
+        // Back-compat fields for tests/legacy state
+        tenantAccess: (typeof tenantAccess !== 'undefined' ? tenantAccess : null),
+        accessTime: (typeof accessTime !== 'undefined' ? accessTime : null),
+        taskStates: {},
+        driveFolderPath,
+        tripNumber,
+        folderCreatedAt,
+        globalSupplyRuns: window.globalSupplyRuns,
+        uploadQueue: uploadQueue.map(item => ({ taskId: item.taskId, type: item.type, metadata: item.metadata, timestamp: item.timestamp, retries: item.retries, fileName: item.file?.name, fileType: item.file?.type, dataUrl: item.dataUrl || item.fileDataUrl }))
+      };
+      tasks.forEach(t => {
+        const ts = taskStates[t.id];
+        state.taskStates[t.id] = {
+          issueDesc: ts.issueDesc,
+          technicianActions: ts.technicianActions,
+          issueMedia: ts.issueMedia.map(m => ({ tempId: m.tempId, dataUrl: m.dataUrl, thumbDataUrl: m.thumbDataUrl, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name, isBriefing: m.isBriefing })),
+          workMedia: ts.workMedia.map(m => ({ tempId: m.tempId, dataUrl: m.dataUrl, thumbDataUrl: m.thumbDataUrl, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name })),
+          materials: ts.materials,
+          notes: ts.notes,
+          status: ts.status,
+          timer: { elapsed: ts.timer.elapsed },
+          supplyRuns: ts.supplyRuns
+        };
+      });
+      const data = JSON.stringify(state);
+      // Serialize pending saves so IndexedDB transactions don't collide.
+      pendingSave = pendingSave.then(async () => {
+        try {
+          if (db) {
+            await new Promise((resolve, reject) => {
+              const tx = db.transaction(STORE_NAME, 'readwrite');
+              const req = tx.objectStore(STORE_NAME).put(state, FORM_STATE_KEY);
+              req.onsuccess = () => resolve();
+              req.onerror = () => reject(req.error);
+              tx.onerror = () => reject(tx.error);
+            });
+            sharedStateSavedAt = Math.max(sharedStateSavedAt, Date.parse(savedAt));
+          } else {
+            try { localStorage.setItem(FORM_STATE_KEY, data); } catch (e) { console.warn('localStorage save failed:', e); }
+          }
+        } catch (e) {
+          console.error('saveState persistence failed:', e);
+        }
+      });
+      await pendingSave;
+      queueSharedStateSave();
+    }
+
+    // Ensures any in-flight save has completed before navigating away.
+    async function flushSave() {
+      await pendingSave;
+    }
+
+    async function persistAfterSuccessfulReport() {
+      await saveState();
+    }
+
+    async function syncSharedStateFromDrive() {
+      console.log('[Drive Restore] syncSharedStateFromDrive called, IS_OFFLINE:', IS_OFFLINE, 'driveFolderPath:', driveFolderPath);
+      if (IS_OFFLINE || !driveFolderPath) { console.warn('[Drive Restore] Skipped: IS_OFFLINE:', IS_OFFLINE, 'driveFolderPath:', driveFolderPath); return { success: false, reason: 'unavailable' }; }
+      try {
+        const requestBody = { folderPath: driveFolderPath };
+        const res = await fetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) }));
+        console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
+        if (!res.ok) {
+          const bodyText = await res.text().catch(() => '');
+          throw new Error(`Drive restore returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
+        }
+        const result = await res.json();
+        console.log('[Drive Restore] /form-state/read result:', JSON.stringify({ found: result.found, hasState: !!result.state, modifiedTime: result.modifiedTime }));
+        if (!result.found || !result.state) {
+          sharedStateModifiedTime = null;
+          return { success: true, found: false };
+        }
+        const remote = result.state;
+        const remoteTime = Date.parse(remote.savedAt || 0);
+        const localTime = sharedStateSavedAt;
+        sharedStateModifiedTime = result.modifiedTime || null;
+        if (!Number.isFinite(remoteTime) || remoteTime <= localTime) {
+          console.log('[Drive Restore] Remote not newer than local — keeping local state');
+          return { success: true, found: true, newer: false, localIsNewer: Number.isFinite(remoteTime) && localTime > remoteTime };
+        }
+        if (remote.unitPhoto) unitPhoto = unitPhoto ? Object.assign(unitPhoto, remote.unitPhoto) : { ...remote.unitPhoto, dataUrl: null };
+        // Restore trip access log from Drive
+        if (remote.tripAccess) {
+          tripAccess = remote.tripAccess.map(t => ({ ...t }));
+          if (tripAccess.length) {
+            document.getElementById('accessLogCard').style.display = 'block';
+            renderAccessLog();
+          }
+        }
+        if (remote.taskStates) Object.entries(remote.taskStates).forEach(([id, ts]) => {
+          if (!taskStates[id]) return;
+          Object.assign(taskStates[id], { issueDesc: ts.issueDesc || '', technicianActions: ts.technicianActions || '', materials: ts.materials || '', notes: ts.notes || '', status: ts.status || '', supplyRuns: ts.supplyRuns || [] });
+          taskStates[id].timer.elapsed = ts.timer?.elapsed || 0;
+          const mergeMedia = (target, incoming) => (incoming || []).forEach(m => {
+            const old = target.find(x => x.tempId && x.tempId === m.tempId);
+            if (old) Object.assign(old, m);
+            else target.push({ ...m, file: null });
+          });
+          mergeMedia(taskStates[id].issueMedia, ts.issueMedia);
+          mergeMedia(taskStates[id].workMedia, ts.workMedia);
+        });
+        sharedStateSavedAt = remoteTime;
+        renderTasks(); renderUnitPhotoPreview(); renderGlobalSupplyRuns(); tasks.forEach(t => checkTaskReady(t.id));
+        return { success: true, found: true, newer: true };
+      } catch (e) {
+        addDiagnostic('Drive Restore (form-state/read)', e, { request: { folderPath: driveFolderPath } });
+        return { success: false, error: e };
+      }
+    }
+
+    async function hydrateSharedState() {
+      if (IS_OFFLINE) { sharedStateReady = true; return true; }
+      updateSyncIndicator('syncing', 'Restoring from Drive…');
+      const result = await syncSharedStateFromDrive();
+      if (!result.success) {
+        sharedStateReady = false;
+        updateSyncIndicator('failed', 'Drive restore failed — local copy kept');
+        return false;
+      }
+      await hydrateRestoredMedia();
+      sharedStateReady = true;
+      if (result.localIsNewer || (!result.found && sharedStateSavedAt > 0) || sharedStateDirty) {
+        sharedStateDirty = true;
+        queueSharedStateSave();
+      } else {
+        updateSyncIndicator(result.found ? 'synced' : 'saved', result.found ? 'Restored from Drive' : 'Ready');
+      }
+      return true;
+    }
+
+    function queueSharedStateSave() {
+      if (IS_OFFLINE) { console.warn('[Drive Save] Skipped: IS_OFFLINE is true'); return; }
+      if (!driveFolderPath) { console.warn('[Drive Save] Skipped: driveFolderPath is null — Drive folder not ready'); return; }
+      if (!sharedStateReady) { sharedStateDirty = true; console.warn('[Drive Save] Skipped: sharedStateReady is false — deferring until restore completes'); return; }
+      sharedStateDirty = true;
+      console.log('[Drive Save] Queuing shared state write (dirty=true)');
+      clearTimeout(sharedWriteTimer);
+      sharedWriteTimer = setTimeout(writeSharedStateSnapshot, 500);
+    }
+
+    async function writeSharedStateSnapshot() {
+      console.log('[Drive Save] writeSharedStateSnapshot entered');
+      if (!sharedStateReady) { console.warn('[Drive Save] Aborted: sharedStateReady is false'); sharedStateDirty = true; return; }
+      if (!driveFolderPath) { console.warn('[Drive Save] Aborted: driveFolderPath is null'); sharedStateDirty = true; updateSyncIndicator('failed', 'Drive save failed — folder not ready'); return; }
+      if (sharedStateWriteInFlight) { console.warn('[Drive Save] Aborted: write already in flight'); return; }
+      if (!sharedStateDirty) { console.log('[Drive Save] Aborted: nothing dirty to save'); return; }
+      sharedStateWriteInFlight = true;
+      sharedStateDirty = false;
+      const savedAt = new Date(now()).toISOString();
+      const state = { savedAt, tripAccess: (typeof tripAccess !== 'undefined' ? tripAccess : []).map(t => ({ ...t })), tenantAccess: (typeof tenantAccess !== 'undefined' ? tenantAccess : null), accessTime: (typeof accessTime !== 'undefined' ? accessTime : null), taskStates: {}, unitNumber: CONFIG.unitNumber, driveFolderPath, tripNumber, folderCreatedAt, taskFolderPaths: Object.fromEntries(taskFolderPaths), taskTripNumbers: Object.fromEntries(taskTripNumbers), globalSupplyRuns: window.globalSupplyRuns };
+            if (unitPhoto) state.unitPhoto = { tempId: unitPhoto.tempId, fileName: unitPhoto.file?.name || unitPhoto.fileName, type: unitPhoto.file?.type || unitPhoto.type, thumbDataUrl: unitPhoto.thumbDataUrl, driveFileId: unitPhoto.driveFileId, driveUrl: unitPhoto.driveUrl, syncStatus: unitPhoto.syncStatus };
+            tasks.forEach(t => { const ts = taskStates[t.id]; state.taskStates[t.id] = { issueDesc: ts.issueDesc, technicianActions: ts.technicianActions, issueMedia: ts.issueMedia.map(m => ({ tempId: m.tempId, thumbDataUrl: m.thumbDataUrl, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name, isBriefing: m.isBriefing })), workMedia: ts.workMedia.map(m => ({ tempId: m.tempId, thumbDataUrl: m.thumbDataUrl, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name })), materials: ts.materials, notes: ts.notes, status: ts.status, timer: { elapsed: ts.timer.elapsed }, supplyRuns: ts.supplyRuns }; });
+      updateSyncIndicator('syncing', 'Saving to Drive…');
+      try {
+        console.log('[Drive Save] POST /api/form-state/write with folderPath:', driveFolderPath);
+        const requestBody = { folderPath: driveFolderPath, state, expectedModifiedTime: sharedStateModifiedTime };
+        const res = await fetch('/api/form-state/write', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) });
+        console.log('[Drive Save] Response status:', res.status, 'ok:', res.ok);
+        if (res.status === 409) {
+          sharedStateWriteRetries++;
+          if (sharedStateWriteRetries > MAX_SHARED_STATE_WRITE_RETRIES) {
+            sharedStateDirty = false;
+            sharedStateWriteRetries = 0;
+            updateSyncIndicator('failed', 'Drive conflict — local copy kept; reload to restore');
+            return;
+          }
+          try {
+            const conflict = await syncSharedStateFromDrive();
+            if (conflict.success) {
+              sharedStateDirty = true;
+              clearTimeout(sharedWriteRetryTimer);
+              sharedWriteRetryTimer = setTimeout(() => {
+                sharedWriteRetryTimer = null;
+                writeSharedStateSnapshot();
+              }, 1000);
+              updateSyncIndicator('syncing', 'Drive changed — retrying save…');
+              return;
+            }
+          } catch (e) {
+            console.error('Conflict sync failed:', e);
+          }
+          sharedStateDirty = false;
+          sharedStateWriteRetries = 0;
+          updateSyncIndicator('failed', 'Drive conflict — local copy kept; reload to restore');
+          return;
+        }
+        if (!res.ok) {
+          const bodyText = await res.text().catch(() => '');
+          throw new Error(`Drive save returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
+        }
+        const result = await res.json();
+        if (!result.success) throw new Error(result.error || 'Drive rejected the save');
+        sharedStateModifiedTime = result.modifiedTime || sharedStateModifiedTime;
+        sharedStateSavedAt = Date.parse(savedAt);
+        sharedStateWriteRetries = 0;
+        updateSyncIndicator('synced', `Saved to Drive · ${formatTimestamp(sharedStateSavedAt)}`);
+        console.log('[Drive Save] Save successful');
+      } catch (e) {
+        addDiagnostic('Drive Save (form-state/write)', e, { request: { folderPath: driveFolderPath, stateKeys: Object.keys(state) }, response: null });
+        console.error('[Drive Save] Save failed:', e.message);
+        sharedStateDirty = true;
+        updateSyncIndicator('failed', 'Drive save failed — retrying');
+        clearTimeout(sharedWriteRetryTimer);
+        sharedWriteRetryTimer = setTimeout(() => { sharedWriteRetryTimer = null; writeSharedStateSnapshot(); }, 5000);
+      } finally {
+        sharedStateWriteInFlight = false;
+        if (sharedStateDirty && !sharedWriteRetryTimer) clearTimeout(sharedWriteTimer), sharedWriteTimer = setTimeout(writeSharedStateSnapshot, 500);
+      }
+    }
+    async function loadState() {
+      let foundState = false;
+      const restoreLocal = () => {
+        try {
+          const data = localStorage.getItem(FORM_STATE_KEY);
+          if (!data) return false;
+          restoreState(JSON.parse(data));
+          return true;
+        } catch (e) {
+          console.warn('Could not restore local state:', e);
+          return false;
+        }
+      };
+      if (!db) return restoreLocal();
+      return new Promise(resolve => {
+        let settled = false;
+        const finish = value => { if (!settled) { settled = true; clearTimeout(timeout); resolve(value); } };
+        const timeout = setTimeout(() => { db = null; finish(restoreLocal()); }, 4000);
+        try {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).get(FORM_STATE_KEY);
+          req.onsuccess = () => {
+            if (req.result) { restoreState(req.result); finish(true); }
+            else finish(restoreLocal());
+          };
+          req.onerror = () => { db = null; finish(restoreLocal()); };
+        } catch (e) { db = null; finish(restoreLocal()); }
+      });
+
+      function restoreState(state) {
+        if (!state) return;
+        const localSavedAt = Date.parse(state.savedAt || 0);
+        if (Number.isFinite(localSavedAt)) sharedStateSavedAt = Math.max(sharedStateSavedAt, localSavedAt);
+        if (state.unitPhoto && (state.unitPhoto.dataUrl || state.unitPhoto.driveFileId || state.unitPhoto.driveUrl || state.unitPhoto.thumbDataUrl)) {
+          unitPhoto = { ...state.unitPhoto, dataUrl: state.unitPhoto.dataUrl || null, file: null };
+          // The DOM is rendered after loadState; init re-renders restored media.
+        }
+        // Restore trip access log
+        tripAccess = (state.tripAccess || []).map(t => ({ ...t }));
+        if (tripAccess.length) {
+          document.getElementById('accessLogCard').style.display = 'block';
+          renderAccessLog();
+        }
+        driveFolderPath = state.driveFolderPath;
+        tripNumber = state.tripNumber || 1;
+        folderCreatedAt = state.folderCreatedAt || null;
+        if (state.taskFolderPaths) {
+          for (const [tid, fp] of Object.entries(state.taskFolderPaths)) taskFolderPaths.set(tid, fp);
+        }
+        if (state.taskTripNumbers) {
+          for (const [tid, tn] of Object.entries(state.taskTripNumbers)) taskTripNumbers.set(tid, Number(tn));
+        }
+        window.globalSupplyRuns = state.globalSupplyRuns || [];
+        uploadQueue = (state.uploadQueue || []).filter(item => item.dataUrl).map(item => {
+          const blob = dataUrlToBlob(item.dataUrl);
+          const file = new File([blob], item.fileName || 'upload', { type: item.fileType || blob.type });
+          return { ...item, file, dataUrl: item.dataUrl };
+        });
+        if (state.taskStates) {
+          Object.entries(state.taskStates).forEach(([taskId, ts]) => {
+            if (!taskStates[taskId]) return;
+            taskStates[taskId].issueDesc = ts.issueDesc || '';
+            taskStates[taskId].technicianActions = ts.technicianActions || '';
+            taskStates[taskId].materials = ts.materials || '';
+            taskStates[taskId].notes = ts.notes || '';
+            taskStates[taskId].status = ts.status || '';
+            taskStates[taskId].timer.elapsed = ts.timer?.elapsed || 0;
+            taskStates[taskId].supplyRuns = ts.supplyRuns || [];
+            // Restore status select value
+            const statusEl = document.getElementById(`status-${taskId}`);
+            if (statusEl && ts.status) statusEl.value = ts.status;
+            ts.issueMedia?.forEach(m => {
+              if (m.dataUrl || m.driveFileId || m.driveUrl || m.thumbDataUrl) taskStates[taskId].issueMedia.push({ ...m, file: null, dataUrl: m.dataUrl || null, thumbDataUrl: m.thumbDataUrl, isBriefing: m.isBriefing });
+            });
+            ts.workMedia?.forEach(m => {
+              if (m.dataUrl || m.driveFileId || m.driveUrl || m.thumbDataUrl) taskStates[taskId].workMedia.push({ ...m, file: null, dataUrl: m.dataUrl || null, thumbDataUrl: m.thumbDataUrl });
+            });
+            // Media is rendered after renderTasks() creates the containers.
+            checkTaskReady(taskId);
+          });
+        }
+        renderGlobalSupplyRuns();
+        renderTasks();
+      }
+    }
+
+    // ===== SERVER TIME (works offline too) =====
+    async function getServerTime() {
+      if (IS_OFFLINE) { serverTimeOffset = 0; return; }
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 1500);
+        const res = await fetch('/server-time', { signal: controller.signal });
+        clearTimeout(timeout);
+        if (!res.ok) throw new Error(`Server time HTTP ${res.status}`);
+        const text = await res.text();
+        if (!text) throw new Error('Empty response');
+        const data = JSON.parse(text);
+        serverTimeOffset = data.serverTime - Date.now();
+        serverTimeZone = null;
+        if (typeof data.timeZone === 'string' && data.timeZone.trim()) {
+          try {
+            new Intl.DateTimeFormat('en-US', { timeZone: data.timeZone }).format();
+            serverTimeZone = data.timeZone;
+          } catch (e) {
+            console.warn('Invalid server timezone:', data.timeZone);
+          }
+        }
+      } catch (e) {
+        serverTimeOffset = 0;
+        serverTimeZone = null;
+      }
+    }
+
+    function now() {
+      return Date.now() + serverTimeOffset;
+    }
+
+    function formatTime(ms) {
+      const totalSec = Math.floor(ms / 1000);
+      const m = String(Math.floor(totalSec / 60)).padStart(2, '0');
+      const s = String(totalSec % 60).padStart(2, '0');
+      return `${m}:${s}`;
+    }
+
+    function formatTimestamp(ts) {
+      const d = new Date(ts);
+      const options = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true };
+      if (serverTimeZone) options.timeZone = serverTimeZone;
+      return d.toLocaleString('en-US', options);
+    }
+
+    function formatDate(ts) {
+      const d = new Date(ts);
+      const options = { month: 'short', day: 'numeric', year: 'numeric' };
+      if (serverTimeZone) options.timeZone = serverTimeZone;
+      return d.toLocaleString('en-US', options);
+    }
+
+    // ===== DRIVE FOLDER =====
+    async function ensureDriveFolder() {
+      console.log('[Drive Folder] ensureDriveFolder called, IS_OFFLINE:', IS_OFFLINE, 'taskIds:', CONFIG.taskIds);
+      if (IS_OFFLINE) { console.warn('[Drive Folder] Aborted: IS_OFFLINE is true'); return false; }
+      if (!CONFIG.taskIds.length || CONFIG.taskIds.some(id => !/^\d{7,8}$/.test(id))) {
+        console.warn('[Drive Folder] Aborted: invalid or missing taskIds', CONFIG.taskIds);
+        driveFolderPath = null;
+        updateSyncIndicator('failed', 'Drive folder unavailable — open the form with valid task details');
+        return false;
+      }
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 60000);
+        const res = await fetch(CONFIG.folderUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            property: CONFIG.propertyName,
+            unit: CONFIG.unitNumber,
+            date: new Date().toISOString().split('T')[0],
+            taskIds: CONFIG.taskIds
+          }),
+          signal: controller.signal
+        });
+        clearTimeout(timeout);
+        console.log('[Drive Folder] /ensure-folder response status:', res.status, 'ok:', res.ok);
+        if (!res.ok) throw new Error(`Folder server returned HTTP ${res.status}`);
+        const data = await res.json();
+        console.log('[Drive Folder] /ensure-folder response data:', JSON.stringify(data));
+        if (!data || data.success !== true || !data.folderPath)        throw new Error(data?.error || t('Drive folder was not created'));
+        driveFolderPath = data.folderPath;
+        tripNumber = Number(data.tripNumber) || 1;
+        folderCreatedAt = new Date().toISOString();
+        if (Array.isArray(data.folders)) {
+          taskFolderPaths.clear();
+          taskTripNumbers.clear();
+          data.folders.forEach(f => {
+            if (f && f.taskId) {
+              taskFolderPaths.set(String(f.taskId), f.folderPath || driveFolderPath);
+              if (f.tripNumber) taskTripNumbers.set(String(f.taskId), Number(f.tripNumber));
+            }
+          });
+        }
+        showStatus('info', `📁 Drive folder ready: ${driveFolderPath}`);
+        updateSyncIndicator('synced', 'Drive ready');
+        return true;
+      } catch (e) {
+        addDiagnostic('Drive Folder (ensure-folder)', e, { request: { property: CONFIG.propertyName, unit: CONFIG.unitNumber, taskIds: CONFIG.taskIds } });
+        console.error('[Drive Folder] Creation failed:', e.message);
+        driveFolderPath = null;
+        updateSyncIndicator('failed', 'Drive folder is not ready');
+        return false;
+      }
+    }
+
+    // ===== IMAGE UPLOAD COMPRESSION =====
+    // Keep the camera's native pixel dimensions; reduce JPEG/WebP encoding size only.
+    async function compressImageForUpload(file) {
+      if (!file?.type?.startsWith('image/') || file.size <= CONFIG.imageCompressionThreshold) return file;
+      let bitmap;
+      try {
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const context = canvas.getContext('2d');
+        if (!context) return file;
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const qualities = [CONFIG.imageCompressionQuality, 0.8, 0.72, 0.64, 0.56, 0.48, 0.42, 0.36, CONFIG.imageCompressionMinQuality]
+          .filter((quality, index, all) => Number.isFinite(quality) && quality >= CONFIG.imageCompressionMinQuality && all.indexOf(quality) === index)
+          .sort((a, b) => b - a);
+        let bestBlob = null;
+        for (const quality of qualities) {
+          const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+          if (!blob) continue;
+          if (!bestBlob || blob.size < bestBlob.size) bestBlob = blob;
+          if (blob.size <= CONFIG.imageCompressionTarget) {
+            bestBlob = blob;
+            break;
+          }
+        }
+        if (!bestBlob || bestBlob.size >= file.size) return file;
+        const baseName = (file.name || 'photo').replace(/\.[^.]+$/, '');
+        return new File([bestBlob], `${baseName}.jpg`, { type: 'image/jpeg', lastModified: file.lastModified || Date.now() });
+      } catch (error) {
+        console.warn('Image compression skipped; uploading original:', error);
+        return file;
+      } finally {
+        bitmap?.close?.();
+      }
+    }
+
+    // ===== THUMBNAIL =====
+    function createThumbnail(file, maxSize = 200, quality = 0.7) {
+      // Videos are linked/uploaded as files; use a lightweight tile instead of
+      // trying to decode them as still images (which leaves the promise pending).
+      const videoTile = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="140" viewBox="0 0 200 140"><rect width="200" height="140" rx="12" fill="#e5e7eb"/><path d="M82 38v64l54-32z" fill="#4b5563"/><text x="100" y="125" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#374151">VIDEO</text></svg>');
+      if (file?.type?.startsWith('video/')) return Promise.resolve(videoTile);
+      if (file && !file.type?.startsWith('image/')) {
+        const label = (file.name || 'FILE').split('.').pop().replace(/[^a-z0-9]/gi, '').slice(0, 8).toUpperCase() || 'FILE';
+        return Promise.resolve('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="140"><rect width="200" height="140" rx="12" fill="#e5e7eb"/><path d="M65 25h48l24 24v66H65z" fill="#fff" stroke="#6b7280" stroke-width="3"/><path d="M113 25v26h24" fill="none" stroke="#6b7280" stroke-width="3"/><text x="100" y="96" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#374151">${label}</text></svg>`));
+      }
+      return new Promise(resolve => {
+        const img = new Image();
+        const objectUrl = URL.createObjectURL(file);
+        const finish = value => { URL.revokeObjectURL(objectUrl); resolve(value); };
+        img.onload = () => {
+          try {
+            const canvas = document.createElement('canvas');
+            let { width, height } = img;
+            if (width > height) {
+              if (width > maxSize) { height = (height * maxSize) / width; width = maxSize; }
+            } else if (height > maxSize) { width = (width * maxSize) / height; height = maxSize; }
+            canvas.width = Math.max(1, Math.round(width)); canvas.height = Math.max(1, Math.round(height));
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            finish(canvas.toDataURL('image/jpeg', quality));
+          } catch (e) { finish(videoTile); }
+        };
+        img.onerror = () => finish(videoTile);
+        img.src = objectUrl;
+      });
+    }
+
+    function fileToDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error || new Error('Could not read file'));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function dataUrlToBlob(dataUrl) {
+      const [header, body] = String(dataUrl).split(',');
+      const mime = (header.match(/data:([^;]+)/) || [])[1] || 'application/octet-stream';
+      const bytes = atob(body || '');
+      const buffer = new Uint8Array(bytes.length);
+      for (let i = 0; i < bytes.length; i++) buffer[i] = bytes.charCodeAt(i);
+      return new Blob([buffer], { type: mime });
+    }
+
+    const driveOriginalUrls = new Map();
+    let previewObjectUrl = null;
+    function releasePreviewObjectUrl() {
+      if (!previewObjectUrl) return;
+      for (const [key, url] of driveOriginalUrls) {
+        if (url === previewObjectUrl) driveOriginalUrls.delete(key);
+      }
+      URL.revokeObjectURL(previewObjectUrl);
+      previewObjectUrl = null;
+    }
+    let previewMediaGroup = [];   // array of media items for the current field
+    let previewMediaIndex = 0;    // current position in previewMediaGroup
+    const imageLike = m => /^image\//i.test(m?.type || '') || /\.(jpe?g|png|gif|webp|bmp|heic|heif)$/i.test(m?.fileName || '');
+    function mediaDisplayUrl(media) {
+      return driveOriginalUrls.get(media?.tempId || media?.driveFileId) || media?.thumbDataUrl || media?.dataUrl || (media?.file ? URL.createObjectURL(media.file) : '');
+    }
+    async function ensureOriginalMedia(media) {
+      const key = media?.tempId || media?.driveFileId;
+      if (!media || !key || !media.driveFileId || !imageLike(media) || driveOriginalUrls.has(key)) return;
+      const headers = { 'Content-Type': 'application/json' };
+      const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-image.jpg' }) }));
+      if (!response.ok) throw new Error(`Media download returned HTTP ${response.status}`);
+      const blob = await response.blob();
+      if (!blob.type.startsWith('image/')) throw new Error(`Drive returned non-image content (${blob.type || 'unknown type'})`);
+      driveOriginalUrls.set(key, URL.createObjectURL(blob));
+    }
+    async function hydrateRestoredMedia() {
+      const all = [unitPhoto, ...tasks.flatMap(t => [...(taskStates[t.id]?.issueMedia || []), ...(taskStates[t.id]?.workMedia || [])])].filter(Boolean);
+      await Promise.allSettled(all.map(ensureOriginalMedia));
+      renderUnitPhotoPreview();
+      tasks.forEach(t => { renderTaskMedia(t.id, 'issue', taskStates[t.id].issueMedia); renderTaskMedia(t.id, 'work', taskStates[t.id].workMedia); });
+    }
+    async function openMediaPreview(img) {
+      const modal = document.getElementById('mediaPreviewModal');
+      const preview = document.getElementById('mediaPreviewImage');
+      const counter = document.getElementById('mediaPreviewCounter');
+      if (!modal || !preview || !img?.src) return;
+      releasePreviewObjectUrl();
+
+      // Build the media group: all photos in the same field (unit, issue, or work)
+      const tempId = img.closest('[data-temp-id]')?.dataset.tempId;
+      let media = unitPhoto?.tempId === tempId ? unitPhoto : null;
+      let group = null;
+      if (!media && tempId) {
+        const mediaGrid = img.closest('.media-grid');
+        for (const task of Object.values(taskStates)) {
+          const found = [...(task.issueMedia || []), ...(task.workMedia || [])].find(item => item.tempId === tempId);
+          if (found) {
+            media = found;
+            group = mediaGrid && typeof mediaGrid.querySelectorAll === 'function'
+              ? [...mediaGrid.querySelectorAll('img')].map(el => {
+                const tid = el.closest('[data-temp-id]')?.dataset.tempId;
+                return [...(task.issueMedia || []), ...(task.workMedia || [])].find(m => m.tempId === tid);
+              }).filter(Boolean)
+              : null;
+            break;
+          }
+        }
+      }
+      if (!media) return;
+
+      // Unit photo: single-item group
+      if (unitPhoto?.tempId === tempId) {
+        previewMediaGroup = [unitPhoto];
+        previewMediaIndex = 0;
+      } else if (group) {
+        previewMediaGroup = group;
+        previewMediaIndex = group.indexOf(media);
+      } else {
+        previewMediaGroup = [media];
+        previewMediaIndex = 0;
+      }
+
+      try { await ensureOriginalMedia(media); }
+      catch (error) { console.warn('Could not restore original Drive image:', error); }
+
+      const key = media.tempId || media.driveFileId;
+      if (driveOriginalUrls.has(key)) {
+        previewObjectUrl = driveOriginalUrls.get(key);
+        img.src = previewObjectUrl;
+      }
+      preview.src = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : img.currentSrc || img.src);
+      preview.alt = img.alt ? `${img.alt} enlarged` : 'Enlarged photo preview';
+      updatePreviewCounter(counter);
+      updatePreviewNav();
+      modal.classList.remove('hidden');
+      document.body.style.overflow = 'hidden';
+    }
+
+    function updatePreviewCounter(counterEl) {
+      if (!counterEl) return;
+      counterEl.textContent = previewMediaGroup.length > 1
+        ? `${previewMediaIndex + 1} / ${previewMediaGroup.length}`
+        : '';
+    }
+
+    function updatePreviewNav() {
+      const prev = document.getElementById('mediaPreviewPrev');
+      const next = document.getElementById('mediaPreviewNext');
+      if (prev) prev.disabled = previewMediaIndex <= 0;
+      if (next) next.disabled = previewMediaIndex >= previewMediaGroup.length - 1;
+    }
+
+    function previewPrev() {
+      if (previewMediaIndex <= 0 || previewMediaGroup.length === 0) return;
+      previewMediaIndex--;
+      showPreviewMedia(previewMediaIndex);
+    }
+
+    function previewNext() {
+      if (previewMediaIndex >= previewMediaGroup.length - 1 || previewMediaGroup.length === 0) return;
+      previewMediaIndex++;
+      showPreviewMedia(previewMediaIndex);
+    }
+
+    function showPreviewMedia(index) {
+      const media = previewMediaGroup[index];
+      if (!media) return;
+      const preview = document.getElementById('mediaPreviewImage');
+      const counter = document.getElementById('mediaPreviewCounter');
+      const key = media.tempId || media.driveFileId;
+      preview.src = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : '');
+      updatePreviewCounter(counter);
+      updatePreviewNav();
+    }
+
+    async function openMediaCamera(inputId) {
+      const input = document.getElementById(inputId);
+      if (!input) return;
+      // Keep camera capture and gallery selection separate. On phones, capture
+      // must be present without `multiple`, which commonly opens the picker.
+      input.value = '';
+      input.click();
+    }
+
+    function closeMediaPreview() {
+      const modal = document.getElementById('mediaPreviewModal');
+      const preview = document.getElementById('mediaPreviewImage');
+      if (!modal || !preview) return;
+      modal.classList.add('hidden');
+      preview.removeAttribute('src');
+      releasePreviewObjectUrl();
+      document.body.style.overflow = '';
+    }
+
+    if (window.addEventListener) {
+      window.addEventListener('keydown', event => {
+        if (event.key === 'Escape') closeMediaPreview();
+      });
+    }
+
+    // ===== UNIT PHOTO =====
+    let cameraStream = null;
+
+    async function openCameraCapture() {
+      const modal = document.getElementById('cameraModal');
+      const error = document.getElementById('cameraError');
+      error.textContent = '';
+      if (!navigator.mediaDevices?.getUserMedia) {
+        error.textContent = t('Camera capture is unavailable in this browser. Open the form over HTTPS on the phone.');
+        modal.classList.remove('hidden');
+        return;
+      }
+      try {
+        cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+        const video = document.getElementById('cameraPreview');
+        video.srcObject = cameraStream;
+        modal.classList.remove('hidden');
+        await video.play();
+      } catch (e) {
+        error.textContent = t('Camera permission is required for the unit number photo.');
+        modal.classList.remove('hidden');
+      }
+    }
+
+    function closeCameraCapture() {
+      if (cameraStream) cameraStream.getTracks().forEach(track => track.stop());
+      cameraStream = null;
+      document.getElementById('cameraPreview').srcObject = null;
+      document.getElementById('cameraModal').classList.add('hidden');
+    }
+
+    async function captureUnitPhoto() {
+      const video = document.getElementById('cameraPreview');
+      if (!cameraStream || !video.videoWidth) return;
+      const canvas = document.getElementById('cameraCanvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+      if (!blob) return;
+      const cameraFile = new File([blob], `unit-${Date.now()}.jpg`, { type: 'image/jpeg' });
+      const file = await compressImageForUpload(cameraFile);
+      closeCameraCapture();
+      const thumbDataUrl = await createThumbnail(file, CONFIG.thumbMaxSize, CONFIG.thumbQuality);
+      const dataUrl = await fileToDataUrl(file);
+      const tempId = 'unit-' + Date.now();
+      unitPhoto = { file, dataUrl, thumbDataUrl, syncStatus: 'pending', tempId };
+      queueUpload(file, null, 'unit', { tempId, fileName: file.name, fileType: file.type, dataUrl });
+      renderUnitPhotoPreview();
+      document.getElementById('unitPhotoText').textContent = t('Unit photo captured ✓');
+      document.getElementById('unitPhotoUpload').classList.add('has-media');
+      document.getElementById('unitPhotoHint').textContent = t('Unit photo captured — task timers enabled');
+
+      // Auto-create Trip 1 access log and START TIMER immediately
+      if (!tripAccess.length) {
+        const now = new Date().toISOString();
+        tripAccess.push({
+          tripNumber: 1,
+          waitStart: now,        // Timer starts NOW with unit photo
+          entryTime: null,
+          waitMinutes: 0,
+          tenantStatus: null,
+          taskTitle: tasks[0]?.title || ''
+        });
+        activeWaitTripIndex = 0;
+        startWaitTimer(0);
+        document.getElementById('accessLogCard').style.display = 'block';
+        renderAccessLog();
+        scheduleSaveState();
+        sendStatus('awaiting_access', { address: CONFIG.address, unit: CONFIG.unitNumber, tripNumber: 1 });
+      }
+
+      sendStatus('unit_photo', { address: CONFIG.address, unit: CONFIG.unitNumber });
+      renderTasks();
+      checkSubmitReady();
+      await saveState();
+    }
+
+    function renderUnitPhotoPreview() {
+      const container = document.getElementById('unitPhotoPreview');
+      if (!unitPhoto) { container.innerHTML = ''; return; }
+      container.innerHTML = `
+        <div class="media-item" data-temp-id="${unitPhoto.tempId}">
+          <img src="${mediaDisplayUrl(unitPhoto)}" alt="Unit photo" onclick="openMediaPreview(this)">
+          <div class="sync-status ${unitPhoto.syncStatus || 'pending'}">${unitPhoto.driveFileId ? '✓' : '⏳'}</div>
+          <button class="delete-btn" onclick="deleteUnitPhoto()">×</button>
+        </div>
+      `;
+    }
+
+    async function deleteUnitPhoto() {
+      if (!unitPhoto) return;
+      removeQueuedUpload(unitPhoto.tempId);
+      if (unitPhoto.driveFileId) {
+        try {
+          await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ driveFileId: unitPhoto.driveFileId })
+          }));
+        } catch (e) { console.warn('Delete from Drive failed:', e); }
+      }
+      unitPhoto = null;
+      document.getElementById('unitPhotoPreview').innerHTML = '';
+      document.getElementById('unitPhotoText').textContent = t('Tap to take unit number photo');
+      document.getElementById('unitPhotoUpload').classList.remove('has-media');
+      document.getElementById('unitPhotoHint').textContent = t('All task timers locked until unit photo is captured and access gained');
+      renderTasks();
+      checkSubmitReady();
+      await saveState();
+    }
+
+    // ===== MEDIA CAMERA (Issue/Work photos - multiple per session) =====
+    let mediaCameraStream = null;
+    let mediaCameraTarget = null; // { taskId, type: 'issue'|'work' }
+    let mediaCameraSessionPhotos = []; // Array of { file, dataUrl, thumbDataUrl, tempId, type, taskId } for current session
+
+    async function openMediaCamera(taskId, type) {
+      mediaCameraTarget = { taskId, type };
+      mediaCameraSessionPhotos = []; // Reset session photos
+      const modal = document.getElementById('mediaCameraModal');
+      const title = document.getElementById('mediaCameraModalTitle');
+      const error = document.getElementById('mediaCameraError');
+      error.textContent = '';
+      title.textContent = type === 'issue' ? t('Take Before Photos') : t('Take Work Photos');
+      document.getElementById('mediaCameraCount').textContent = t('0 photos');
+      if (!navigator.mediaDevices?.getUserMedia) {
+        error.textContent = t('Camera capture is unavailable in this browser. Open the form over HTTPS on the phone.');
+        modal.classList.remove('hidden');
+        return;
+      }
+      try {
+        mediaCameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+        const video = document.getElementById('mediaCameraPreview');
+        video.srcObject = mediaCameraStream;
+        document.getElementById('mediaCameraModal').classList.remove('hidden');
+        await video.play();
+      } catch (e) {
+        error.textContent = t('Camera permission is required.');
+        document.getElementById('mediaCameraModal').classList.remove('hidden');
+      }
+    }
+
+    function closeMediaCamera() {
+      // Cancel - delete all session photos and close
+      cancelMediaCamera();
+    }
+
+    function cancelMediaCamera() {
+      // Delete all session photos from task state and queue
+      mediaCameraSessionPhotos.forEach(photo => {
+        const { taskId, type, tempId } = photo;
+        const ts = taskStates[taskId];
+        if (type === 'issue') {
+          const idx = ts.issueMedia.findIndex(m => m.tempId === photo.tempId);
+          if (idx >= 0) {
+            removeQueuedUpload(ts.issueMedia[idx].tempId);
+            ts.issueMedia.splice(idx, 1);
+          }
+        } else if (type === 'work') {
+          const idx = ts.workMedia.findIndex(m => m.tempId === photo.tempId);
+          if (idx >= 0) {
+            removeQueuedUpload(ts.workMedia[idx].tempId);
+            ts.workMedia.splice(idx, 1);
+          }
+        }
+        renderTaskMedia(photo.taskId, type, type === 'issue' ? taskStates[photo.taskId].issueMedia : taskStates[photo.taskId].workMedia);
+      });
+      mediaCameraSessionPhotos = [];
+      closeMediaCameraKeepPhotos();
+    }
+
+    function closeMediaCameraKeepPhotos() {
+      // Close camera but keep photos in task state
+      if (mediaCameraStream) mediaCameraStream.getTracks().forEach(track => track.stop());
+      mediaCameraStream = null;
+      document.getElementById('mediaCameraPreview').srcObject = null;
+      document.getElementById('mediaCameraModal').classList.add('hidden');
+      mediaCameraTarget = null;
+      mediaCameraSessionPhotos = [];
+    }
+
+    function deleteLastMediaPhoto() {
+      if (mediaCameraSessionPhotos.length === 0) return;
+      const lastPhoto = mediaCameraSessionPhotos.pop();
+      const { taskId, type, tempId } = lastPhoto;
+      const ts = taskStates[taskId];
+      if (type === 'issue') {
+        const idx = ts.issueMedia.findIndex(m => m.tempId === tempId);
+        if (idx >= 0) {
+          removeQueuedUpload(ts.issueMedia[idx].tempId);
+          ts.issueMedia.splice(idx, 1);
+        }
+      } else if (type === 'work') {
+        const idx = ts.workMedia.findIndex(m => m.tempId === tempId);
+        if (idx >= 0) {
+          removeQueuedUpload(ts.workMedia[idx].tempId);
+          ts.workMedia.splice(idx, 1);
+        }
+      }
+      renderTaskMedia(lastPhoto.taskId, type, type === 'issue' ? taskStates[lastPhoto.taskId].issueMedia : taskStates[lastPhoto.taskId].workMedia);
+      document.getElementById('mediaCameraCount').textContent = mediaCameraSessionPhotos.length + ' photos';
+      checkSubmitReady();
+      saveState();
+    }
+
+    async function captureMediaPhoto() {
+      const video = document.getElementById('mediaCameraPreview');
+      if (!mediaCameraStream || !video.videoWidth) return;
+      const canvas = document.getElementById('mediaCameraCanvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      // Flash animation on capture
+      const flash = document.getElementById('mediaCameraFlash');
+      flash.classList.add('flash');
+      setTimeout(() => flash.classList.remove('flash'), 200);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+      if (!blob) return;
+      const cameraFile = new File([blob], `media-${Date.now()}.jpg`, { type: 'image/jpeg' });
+      const file = await compressImageForUpload(cameraFile);
+      const thumbDataUrl = await createThumbnail(file, CONFIG.thumbMaxSize, CONFIG.thumbQuality);
+      const dataUrl = await fileToDataUrl(file);
+      const tempId = 'media-' + Date.now();
+      const { taskId, type } = mediaCameraTarget;
+      const photoData = { file, dataUrl, thumbDataUrl, tempId, type, taskId };
+      mediaCameraSessionPhotos.push(photoData);
+      if (type === 'issue') {
+        const ts = taskStates[taskId];
+        ts.issueMedia.push({ file, dataUrl, thumbDataUrl, syncStatus: 'pending', tempId, fileName: file.name, fileType: file.type });
+        queueUpload(file, taskId, 'issue', { tempId, fileName: file.name, fileType: file.type, dataUrl });
+        renderTaskMedia(taskId, 'issue', ts.issueMedia);
+      } else if (type === 'work') {
+        const ts = taskStates[taskId];
+        ts.workMedia.push({ file, dataUrl, thumbDataUrl, syncStatus: 'pending', tempId, fileName: file.name, fileType: file.type });
+        queueUpload(file, taskId, 'work', { tempId, fileName: file.name, fileType: file.type, dataUrl });
+        renderTaskMedia(taskId, 'work', ts.workMedia);
+      }
+      document.getElementById('mediaCameraCount').textContent = mediaCameraSessionPhotos.length + ' photos';
+      checkSubmitReady();
+      await saveState();
+    }
+
+    // ===== ACCESS =====
+    // ===== ACCESS LOG (per-trip wait timer) =====
+    let accessWaitTimer = null;
+    let activeWaitTripIndex = null;
+
+    function renderAccessLog() {
+      const container = document.getElementById('accessLogContainer');
+      if (!tripAccess.length) {
+        container.innerHTML = '<p style="color:#6b7280;font-size:13px">No trips recorded. Capture unit photo to start Trip 1.</p>';
+        return;
+      }
+      container.innerHTML = tripAccess.map((trip, idx) => `
+        <div class="trip-access" data-idx="${idx}" style="border:1px solid #e5e7eb;border-radius:8px;padding:12px;margin-bottom:12px;background:#fafafa">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <strong>Trip ${trip.tripNumber}</strong>
+          </div>
+          ${renderTripAccessRow(trip, idx)}
+        </div>
+        `).join('');
+    }
+
+    function renderTripAccessRow(trip, idx) {
+      const isWaiting = trip.waitStart && !trip.entryTime && !trip.tenantStatus;
+      const hasEntry = !!trip.entryTime;
+      const hasOutcome = !!trip.tenantStatus;
+
+      if (isWaiting && idx === activeWaitTripIndex) {
+        startWaitTimer(idx);
+      }
+
+      // Waiting - counter running, show all 4 options
+      if (isWaiting) {
+        const waitDisplay = `<span style="color:#f59e0b;font-weight:600">⏱ Waiting… <span id="waitTimer-${idx}">${formatWaitDuration(trip.waitStart)}</span></span>`;
+        return `
+          <div class="field">
+            <label>${t('Waiting since')}</label>
+            <input type="hidden" id="waitStart-${idx}" value="${formatDateTimeLocal(trip.waitStart)}" onchange="updateWaitStart(${idx}, this.value)">
+            <div style="font-weight:500;color:#1a1a2e">${formatTimeOfDay(trip.waitStart)}</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+            ${waitDisplay}
+            <button class="btn primary" onclick="gotAccess(${idx})">${t('Got Access')}</button>
+            <button class="btn secondary" onclick="noAccessOutcome(${idx}, 'no_answer')">${t('No Answer')}</button>
+            <button class="btn secondary" onclick="noAccessOutcome(${idx}, 'refused')">${t('Refused Access')}</button>
+            <button class="btn secondary" onclick="noAccessOutcome(${idx}, 'rescheduled')">${t('Ask to Reschedule')}</button>
+          </div>
+        `;
+      }
+
+      // Not started (shouldn't happen with auto-start, but fallback)
+      if (!trip.waitStart && !hasEntry && !hasOutcome) {
+        return `
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span style="color:#6b7280">${t('Access not recorded')}</span>
+            <button class="btn primary" onclick="startAccessTimer(${idx})">${t('Start Timer')}</button>
+          </div>
+        `;
+      }
+
+      // Got access - show entry details + tenant status (answered/not_home only)
+      if (hasEntry && !hasOutcome) {
+        const statusOptions = ['answered','not_home'].map(s => `<option value="${s}" ${trip.tenantStatus===s?'selected':''}>${s.replace('_',' ')}</option>`).join('');
+        return `
+          <div class="field">
+            <label>${t('Entry Time')}</label>
+            <input type="hidden" id="entryTime-${idx}" value="${formatDateTimeLocal(trip.entryTime)}" onchange="updateEntryTime(${idx}, this.value)">
+            <div style="font-weight:500;color:#1a1a2e">${formatTimeOfDay(trip.entryTime)}</div>
+          </div>
+          <div class="field">
+            <label>${t('Wait Time')}</label>
+            <input type="hidden" id="waitMinutes-${idx}" value="${trip.waitMinutes || 0}" onchange="updateWaitMinutes(${idx}, this.value)">
+            <div style="font-weight:500;color:#1a1a2e">${trip.waitMinutes || 0} min</div>
+          </div>
+          <div class="field">
+            <label>${t('Tenant Status')}</label>
+            <select id="status-${idx}" onchange="updateTenantStatus(${idx}, this.value)">${statusOptions}</select>
+          </div>
+        `;
+      }
+
+      // No access outcome (no_answer/refused/rescheduled) - show outcome with wait time
+      if (hasOutcome && !hasEntry) {
+        const labels = { no_answer: t('No Answer'), refused: t('Tenant Refused'), rescheduled: t('Rescheduled') };
+        const outcomeLabel = labels[trip.tenantStatus] || trip.tenantStatus;
+        const waitText = trip.waitMinutes > 0 ? ` (waited ${trip.waitMinutes} min)` : '';
+        return `
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span style="color:#991b1b;font-weight:600">${outcomeLabel}${waitText}</span>
+          </div>
+        `;
+      }
+
+      // Completed with access + status
+      return `
+        <div class="field">
+          <label>${t('Entry Time')}</label>
+          <input type="datetime-local" id="entryTime-${idx}" value="${formatDateTimeLocal(trip.entryTime)}" onchange="updateEntryTime(${idx}, this.value)">
+        </div>
+        <div class="field">
+          <label>${t('Wait Time (minutes)')}</label>
+          <input type="number" id="waitMinutes-${idx}" value="${trip.waitMinutes || 0}" min="0" onchange="updateWaitMinutes(${idx}, this.value)" style="width:80px">
+        </div>
+        <div class="field">
+          <label>${t('Tenant Status')}</label>
+          <select id="status-${idx}" onchange="updateTenantStatus(${idx}, this.value)">
+            <option value="answered" ${trip.tenantStatus==='answered'?'selected':''}>${t('Answered')}</option>
+            <option value="not_home" ${trip.tenantStatus==='not_home'?'selected':''}>${t('Not Home')}</option>
+          </select>
+        </div>
+      `;
+    }
+
+    function startAccessTimer(idx) {
+      // Fallback if timer wasn't auto-started
+      const now = new Date().toISOString();
+      tripAccess[idx].waitStart = now;
+      tripAccess[idx].entryTime = null;
+      tripAccess[idx].waitMinutes = 0;
+      tripAccess[idx].tenantStatus = null;
+      activeWaitTripIndex = idx;
+      startWaitTimer(idx);
+      renderAccessLog();
+      scheduleSaveState();
+      sendStatus('awaiting_access', { address: CONFIG.address, unit: CONFIG.unitNumber, tripNumber: tripAccess[idx].tripNumber });
+    }
+
+    function showNoAccessOptions(idx) {
+      const choice = confirm(t('No access gained?') + '\n\n' + t('OK = No Answer (waited 5+ min)') + '\n' + t('Cancel = Tenant Refused'));
+      const status = choice ? 'no_answer' : 'refused';
+      noAccessOutcome(idx, status);
+    }
+
+    function noAccessOutcome(idx, status) {
+      tripAccess[idx].tenantStatus = status;
+      tripAccess[idx].entryTime = null;
+      tripAccess[idx].waitMinutes = 0;
+      activeWaitTripIndex = null;
+      if (accessWaitTimer) { clearInterval(accessWaitTimer); accessWaitTimer = null; }
+      renderAccessLog();
+      scheduleSaveState();
+      checkSubmitReady();
+      sendStatus('access_denied', { address: CONFIG.address, unit: CONFIG.unitNumber, tripNumber: tripAccess[idx].tripNumber, reason: status });
+    }
+
+    function gotAccess(idx) {
+      const now = new Date();
+      // If no waitStart (immediate access), waitMinutes = 0
+      if (tripAccess[idx].waitStart) {
+        const waitStart = new Date(tripAccess[idx].waitStart);
+        const waitMs = now - waitStart;
+        tripAccess[idx].waitMinutes = Math.max(0, Math.round(waitMs / 60000));
+      } else {
+        tripAccess[idx].waitMinutes = 0;
+        tripAccess[idx].waitStart = now.toISOString();
+      }
+      tripAccess[idx].entryTime = now.toISOString();
+      tripAccess[idx].tenantStatus = null; // Will be set via dropdown
+      activeWaitTripIndex = null;
+      if (accessWaitTimer) { clearInterval(accessWaitTimer); accessWaitTimer = null; }
+      renderAccessLog();
+      scheduleSaveState();
+      sendStatus('access_gained', { address: CONFIG.address, unit: CONFIG.unitNumber, tripNumber: tripAccess[idx].tripNumber, waitMinutes: tripAccess[idx].waitMinutes });
+      // Enable task timers now that access is gained
+      checkTaskTimersEnabled();
+    }
+
+    function formatWaitDuration(iso) {
+      const diff = Date.now() - new Date(iso).getTime();
+      const mins = Math.floor(diff / 60000);
+      const secs = Math.floor((diff % 60000) / 1000);
+      if (mins === 0) return `${secs} sec`;
+      if (secs === 0) return `${mins} min`;
+      return `${mins} min ${secs} sec`;
+    }
+
+    function formatDuration(ms) {
+      const totalSec = Math.floor(ms / 1000);
+      const mins = Math.floor(totalSec / 60);
+      const secs = totalSec % 60;
+      return `${mins} min ${secs} sec`;
+    }
+
+    function startWaitTimer(idx) {
+      if (accessWaitTimer) clearInterval(accessWaitTimer);
+      accessWaitTimer = setInterval(() => {
+        const el = document.getElementById(`waitTimer-${idx}`);
+        if (el && tripAccess[idx] && tripAccess[idx].waitStart && !tripAccess[idx].entryTime) {
+          el.textContent = formatWaitDuration(tripAccess[idx].waitStart);
+        } else {
+          clearInterval(accessWaitTimer);
+          accessWaitTimer = null;
+        }
+      }, 1000);
+    }
+
+    function updateWaitStart(idx, val) {
+      tripAccess[idx].waitStart = new Date(val).toISOString();
+      if (tripAccess[idx].entryTime) {
+        const diff = new Date(tripAccess[idx].entryTime) - new Date(tripAccess[idx].waitStart);
+        tripAccess[idx].waitMinutes = Math.max(0, Math.round(diff / 60000));
+      }
+      scheduleSaveState();
+    }
+
+    function updateEntryTime(idx, val) {
+      tripAccess[idx].entryTime = new Date(val).toISOString();
+      if (tripAccess[idx].waitStart) {
+        const diff = new Date(tripAccess[idx].entryTime) - new Date(tripAccess[idx].waitStart);
+        tripAccess[idx].waitMinutes = Math.max(0, Math.round(diff / 60000));
+        const waitEl = document.getElementById(`waitMinutes-${idx}`);
+        if (waitEl) waitEl.value = tripAccess[idx].waitMinutes;
+      }
+      scheduleSaveState();
+    }
+
+    function updateWaitMinutes(idx, val) {
+      tripAccess[idx].waitMinutes = parseInt(val) || 0;
+      scheduleSaveState();
+    }
+
+
+
+    function updateTenantStatus(idx, val) {
+      tripAccess[idx].tenantStatus = val;
+      scheduleSaveState();
+      checkSubmitReady();
+    }
+
+    function addTripAccess() {
+      const nextTrip = (tripAccess.length > 0 ? Math.max(...tripAccess.map(t => t.tripNumber)) : 0) + 1;
+      const now = new Date().toISOString();
+      tripAccess.push({
+        tripNumber: nextTrip,
+        waitStart: now,        // Timer starts immediately
+        entryTime: null,
+        waitMinutes: 0,
+        tenantStatus: null,
+        taskTitle: tasks[0]?.title || ''
+      });
+      const newIdx = tripAccess.length - 1;
+      activeWaitTripIndex = newIdx;
+      startWaitTimer(newIdx);
+      document.getElementById('accessLogCard').style.display = 'block';
+      renderAccessLog();
+      scheduleSaveState();
+      sendStatus('awaiting_access', { address: CONFIG.address, unit: CONFIG.unitNumber, tripNumber: nextTrip });
+    }
+
+
+
+    function checkTripAccessReady() {
+      if (!tripAccess || !tripAccess.length) return true; // back-compat for tests/legacy state
+      return tripAccess.every(t => (t.entryTime && t.tenantStatus) || (t.tenantStatus && !t.entryTime));
+    }
+
+    function checkTaskTimersEnabled() {
+      // Timers enabled only if: unit photo exists AND at least one trip has access gained
+      const hasAccess = tripAccess.some(t => t.entryTime);
+      renderTasks(); // Re-render to update timer button states
+      checkSubmitReady();
+    }
+
+    function formatDateTimeLocal(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      const pad = n => n.toString().padStart(2,'0');
+      return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function formatTimeOfDay(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      return d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+    }
+
+    // ===== TASKS ====
+    function renderTasks() {
+      const container = document.getElementById('tasksContainer');
+      const unitPhotoReady = !!unitPhoto;
+      // Back-compat: if tripAccess not initialized or empty, assume access granted
+      const hasAccess = (typeof tripAccess !== 'undefined' && tripAccess.length)
+        ? tripAccess.some(t => t.entryTime)
+        : true; // At least one trip with access granted
+      container.innerHTML = tasks.map((task, i) => {
+        const ts = taskStates && taskStates[task.id] ? taskStates[task.id] : {};
+        return `
+        <div class="collapsible" id="task-section-${task.id}">
+          <div class="collapsible-header" onclick="toggleSection('task-section-${task.id}')">
+            <div class="collapsible-title">
+              <span class="task-badge">${i+1}</span>
+              ${escapeHtml(task.title)}
+              <span class="trade-badge">${escapeHtml(task.trade)}</span>
+            </div>
+            <div class="status-badge" id="taskStatusBadge-${task.id}"></div>
+            <svg class="collapsible-chevron" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </div>
+          <div class="collapsible-content">
+            <!-- ISSUE SECTION -->
+            <div class="collapsible" id="issue-section-${task.id}">
+              <div class="collapsible-header" onclick="toggleSection('issue-section-${task.id}')">
+                <div class="collapsible-title">🔍 ${t('Issue / Problem')} <span class="required-badge">*</span></div>
+                <div class="status-badge" id="issueStatusBadge-${task.id}"></div>
+                <svg class="collapsible-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </div>
+              <div class="collapsible-content">
+                <div class="field">
+                  <label>${t('Issue Description')} <span class="required-badge">*</span></label>
+                  <textarea id="issueDesc-${task.id}" placeholder="${t('Describe the problem found...')}" readonly>${escapeHtml(currentLang === 'es' && taskTranslationCache.get(task.id)?.issueDescEs ? taskTranslationCache.get(task.id).issueDescEs : ts.issueDesc || '')}</textarea>
+                </div>
+                <div class="field">
+                  <label>${t('Before Photos')} ${t('(Reference)')} <span style="font-weight:normal;color:#6b7280;"> — Pre-loaded for reference</span></label>
+                  <div class="media-grid" id="issuePreview-${task.id}"></div>
+                  <div class="media-count" id="issueCount-${task.id}">${t('0 files')}</div>
+                </div>
+                <div class="field">
+                  <label>${t('Technician Instructions')}</label>
+                  <textarea id="techActions-${task.id}" placeholder="${t('Instructions for what to do...')}" readonly>${escapeHtml(currentLang === 'es' && taskTranslationCache.get(task.id)?.technicianActionsEs ? taskTranslationCache.get(task.id).technicianActionsEs : ts.technicianActions || '')}</textarea>
+                </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- WORK SECTION -->
+            <div class="collapsible" id="work-section-${task.id}">
+              <div class="collapsible-header" onclick="toggleSection('work-section-${task.id}')">
+                <div class="collapsible-title">🛠️ ${t('Work Performed')}</div>
+                <div class="status-badge" id="workStatusBadge-${task.id}"></div>
+                <svg class="collapsible-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </div>
+              <div class="collapsible-content">
+                <div class="timer ${!unitPhotoReady || !hasAccess ? 'locked' : ''}" id="timer-container-${task.id}">
+                  <span class="timer-display" id="timer-${task.id}">00:00</span>
+                  <button class="timer-btn start" id="btn-start-${task.id}" onclick="startTimer('${task.id}')" ${!unitPhotoReady || !hasAccess ? 'disabled' : ''}>${t('Start')}</button>
+                  <button class="timer-btn stop" id="btn-stop-${task.id}" onclick="stopTimer('${task.id}')">${t('Stop')}</button>
+                  <span class="active-task-indicator" id="active-indicator-${task.id}">● ACTIVE</span>
+                </div>
+                <div class="field">
+                  <label>${t('Before Photos')} ${t('(Your Photos)')} <span class="required-badge">*</span></label>
+                   <div class="photo-upload" id="issueUpload-${task.id}" ${!unitPhotoReady ? 'class="photo-upload"' : ''}>
+                    <div class="upload-text">${t('Add before photos/videos')}</div>
+                    <div class="btn-row" style="justify-content:center;margin-top:8px">
+                      <button class="btn secondary" type="button" onclick="openMediaCamera('${task.id}', 'issue')">📷 ${t('Take photo (multi)')}</button>
+                      <button class="btn secondary" type="button" onclick="document.getElementById('issueFileInput-${task.id}').click()">${t('Choose files')}</button>
+                    </div>
+                    <input type="file" id="issueCameraInput-${task.id}" accept="image/*" capture="environment" style="display:none" onchange="handleIssueMedia(this, '${task.id}')">
+                    <input type="file" id="issueFileInput-${task.id}" multiple style="display:none" onchange="handleIssueMedia(this, '${task.id}')">
+                  </div>
+                  <div class="media-grid" id="issueUserPreview-${task.id}"></div>
+                  <div class="media-count" id="issueUserCount-${task.id}">${t('0 files')}</div>
+                </div>
+
+                <div class="field">
+                  <label>${t('Materials Used')}</label>
+                  <div class="voice-wrap">
+                    <div class="voice-row">
+                      <button type="button" class="voice-btn" onclick="VoiceInput.startListening(this, 'materials-${task.id}')" title="Voice input" aria-label="Voice input">🎤</button>
+                    </div>
+                    <textarea id="materials-${task.id}" placeholder="${t('List materials, parts, supplies used... (optional)')}" oninput="updateTaskField('${task.id}', 'materials', this.value)"></textarea>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>${t('After Photos')} / ${t('Videos')} <span class="required-badge">*</span></label>
+                  <div class="photo-upload" id="workUpload-${task.id}">
+                    <div class="upload-text">${t('Add after photos/videos')}</div>
+                    <div class="btn-row" style="justify-content:center;margin-top:8px">
+                      <button class="btn secondary" type="button" onclick="openMediaCamera('${task.id}', 'work')">📷 ${t('Take photo (multi)')}</button>
+                      <button class="btn secondary" type="button" onclick="document.getElementById('workFileInput-${task.id}').click()">${t('Choose files')}</button>
+                    </div>
+                    <input type="file" id="workCameraInput-${task.id}" accept="image/*" capture="environment" style="display:none" onchange="handleWorkMedia(this, '${task.id}')">
+                    <input type="file" id="workFileInput-${task.id}" multiple style="display:none" onchange="handleWorkMedia(this, '${task.id}')">
+                  </div>
+                  <div class="media-grid" id="workPreview-${task.id}"></div>
+                  <div class="media-count" id="workCount-${task.id}">${t('0 files')}</div>
+                </div>
+                <div class="field">
+                  <label>${t('Work Notes')} <span class="required-badge">*</span></label>
+                  <div class="voice-wrap">
+                    <div class="voice-row">
+                      <button type="button" class="voice-btn" onclick="VoiceInput.startListening(this, 'notes-${task.id}')" title="Voice input" aria-label="Voice input">🎤</button>
+                    </div>
+                    <textarea id="notes-${task.id}" placeholder="${t('Describe what was done...')}" oninput="updateTaskField('${task.id}', 'notes', this.value)"></textarea>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>${t('Supply Runs')}</label>
+                  <div id="supplyRuns-${task.id}"></div>
+                  <button class="btn secondary" onclick="addTaskSupplyRun('${task.id}')" style="width:auto;margin-top:8px">${t('+ Supply Run')}</button>
+                </div>
+                <div class="field">
+                  <label>${t('Status')} <span class="required-badge">*</span></label>
+                  <select id="status-${task.id}" onchange="updateTaskStatus('${task.id}', this.value)">
+                    <option value="">${t('Select status')}</option>
+                    <option value="completed">${t('COMPLETED')}</option>
+                    <option value="partial">${t('PARTIAL')}</option>
+                    <option value="blocked">${t('BLOCKED / Cannot Complete')}</option>
+                    <option value="not_needed">${t('NOT NEEDED')}</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        `;
+      }).join('');
+
+      // Restore task state
+      tasks.forEach(task => {
+        const ts = taskStates && taskStates[task.id] ? taskStates[task.id] : {};
+        const issueDescEl = document.getElementById(`issueDesc-${task.id}`);
+        const issueDescVal = currentLang === 'es' && taskTranslationCache.get(task.id)?.issueDescEs ? taskTranslationCache.get(task.id).issueDescEs : ts.issueDesc || '';
+        if (issueDescEl && issueDescVal) issueDescEl.value = issueDescVal;
+        const techActionsEl = document.getElementById(`techActions-${task.id}`);
+        const techActionsVal = currentLang === 'es' && taskTranslationCache.get(task.id)?.technicianActionsEs ? taskTranslationCache.get(task.id).technicianActionsEs : ts.technicianActions || '';
+        if (techActionsEl && techActionsVal) techActionsEl.value = techActionsVal;
+        const materialsEl = document.getElementById(`materials-${task.id}`);
+        if (materialsEl && ts.materials) materialsEl.value = ts.materials;
+        const notesEl = document.getElementById(`notes-${task.id}`);
+        if (notesEl && ts.notes) notesEl.value = ts.notes;
+        if (ts.timer.elapsed) updateTimerDisplay(task.id, ts.timer.elapsed);
+        const statusEl = document.getElementById(`status-${task.id}`);
+        if (statusEl && ts.status) statusEl.value = ts.status;
+        const taskBadgeEl = document.getElementById(`taskStatusBadge-${task.id}`);
+        if (taskBadgeEl) {
+          if (ts.status) {
+            let badgeLabel = ts.status.charAt(0).toUpperCase() + ts.status.slice(1);
+            if (currentLang === 'es') badgeLabel = STATUS_LABELS_ES[ts.status] || badgeLabel;
+            taskBadgeEl.textContent = badgeLabel;
+            taskBadgeEl.className = `status-badge ${ts.status}`;
+          } else {
+            taskBadgeEl.textContent = currentLang === 'es' ? STATUS_LABELS_ES['Not set'] : 'Not set';
+            taskBadgeEl.className = 'status-badge empty';
+          }
+        }
+        renderTaskMedia(task.id, 'issue', ts.issueMedia);
+        renderTaskMedia(task.id, 'work', ts.workMedia);
+        renderTaskSupplyRuns(task.id);
+        checkTaskReady(task.id);
+        // Open first task by default
+        if (task.id === tasks[0].id) toggleSection(`task-section-${task.id}`, true);
+      });
+      checkSubmitReady();
+    }
+
+    function toggleSection(id, forceOpen = null) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const isOpen = el.classList.contains('open');
+      const shouldOpen = forceOpen !== null ? forceOpen : !isOpen;
+      if (shouldOpen) el.classList.add('open');
+      else el.classList.remove('open');
+    }
+
+    async function updateTaskField(taskId, field, value) {
+      taskStates[taskId][field] = value;
+      scheduleSaveState();
+    }
+
+    function updateTaskStatus(taskId, value) {
+      taskStates[taskId].status = value;
+      let label = value ? value.charAt(0).toUpperCase() + value.slice(1) : 'Not set';
+      if (currentLang === 'es') label = STATUS_LABELS_ES[value] || label;
+      const cls = value ? `status-badge ${value}` : 'status-badge empty';
+      [document.getElementById(`issueStatusBadge-${taskId}`), document.getElementById(`workStatusBadge-${taskId}`), document.getElementById(`taskStatusBadge-${taskId}`)].forEach(badge => {
+        if (badge) { badge.textContent = label; badge.className = cls; }
+      });
+      scheduleSaveState();
+      checkTaskReady(taskId);
+      checkSubmitReady();
+    }
+
+    // ===== TASK MEDIA =====
+    async function handleIssueMedia(input, taskId) {
+      const files = Array.from(input.files);
+      Promise.all(files.map(async originalFile => {
+        const file = await compressImageForUpload(originalFile);
+        const tempId = `issue-${taskId}-${Date.now()}-${Math.random()}`;
+        const thumbDataUrl = await createThumbnail(file, CONFIG.thumbMaxSize, CONFIG.thumbQuality);
+        const dataUrl = await fileToDataUrl(file);
+        taskStates[taskId].issueMedia.push({ file, dataUrl, tempId, thumbDataUrl, fileName: file.name, fileType: file.type, syncStatus: 'pending' });
+        queueUpload(file, taskId, 'issue', { tempId, fileName: file.name, fileType: file.type, dataUrl });
+      })).then(async () => {
+        renderTaskMedia(taskId, 'issue', taskStates[taskId].issueMedia);
+        input.value = '';
+        checkTaskReady(taskId);
+        await saveState();
+      });
+    }
+
+    async function handleWorkMedia(input, taskId) {
+      const files = Array.from(input.files);
+      Promise.all(files.map(async originalFile => {
+        const file = await compressImageForUpload(originalFile);
+        const tempId = `work-${taskId}-${Date.now()}-${Math.random()}`;
+        const thumbDataUrl = await createThumbnail(file, CONFIG.thumbMaxSize, CONFIG.thumbQuality);
+        const dataUrl = await fileToDataUrl(file);
+        taskStates[taskId].workMedia.push({ file, dataUrl, tempId, thumbDataUrl, fileName: file.name, fileType: file.type, syncStatus: 'pending' });
+        queueUpload(file, taskId, 'work', { tempId, fileName: file.name, fileType: file.type, dataUrl });
+      })).then(async () => {
+        renderTaskMedia(taskId, 'work', taskStates[taskId].workMedia);
+        input.value = '';
+        checkTaskReady(taskId);
+        await saveState();
+      });
+    }
+
+    function renderTaskMedia(taskId, type, media) {
+      if (type === 'issue') {
+        // Separate reference (pre-filled) from user-uploaded
+        const referenceMedia = media.filter(m => m.isBriefing);
+        const userMedia = media.filter(m => !m.isBriefing);
+        const refContainer = document.getElementById(`issuePreview-${taskId}`);
+        const userContainer = document.getElementById(`issueUserPreview-${taskId}`);
+        const refCountEl = document.getElementById(`issueCount-${taskId}`);
+        const userCountEl = document.getElementById(`issueUserCount-${taskId}`);
+        
+        refContainer.innerHTML = referenceMedia.map(m => {
+          let imgSrc = m.thumbDataUrl || 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIiB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzZiNzI4MCIgc3Ryb2tlLXdpZHRoPSIxLjUiPjxyZWN0IHg9IjIiIHk9IjIiIHdpZHRoPSIyMCIgaGVpZ2h0PSIxNiIgcng9IjIiLz48cGF0aCBkPSJNMTAgOGw4IDQtOCA0Vjh6Ii8+PC9zdmc+';
+          const isVideo = m.driveUrl && m.driveUrl.includes('video');
+          return `
+            <div class="media-item reference" data-temp-id="${m.tempId}">
+              <img src="${imgSrc}" alt="Reference media" onclick="openMediaPreview(this)">
+              <div class="media-type">${isVideo ? '🎥 Video' : '📷 Photo'}</div>
+              <div class="sync-status synced">✓ Ref</div>
+            </div>
+          `;
+        }).join('');
+        userContainer.innerHTML = userMedia.map(m => {
+          let imgSrc = mediaDisplayUrl(m) || (m.file ? URL.createObjectURL(m.file) : 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIiB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzZiNzI4MCIgc3Ryb2tlLXdpZHRoPSIxLjUiPjxyZWN0IHg9IjIiIHk9IjIiIHdpZHRoPSIyMCIgaGVpZ2h0PSIxNiIgcng9IjIiLz48cGF0aCBkPSJNMTAgOGw4IDQtOCA0Vjh6Ii8+PC9zdmc+');
+          const isVideo = m.file?.type?.startsWith('video/') || (m.driveUrl && m.driveUrl.includes('video'));
+          return `
+            <div class="media-item" data-temp-id="${m.tempId}">
+              <img src="${imgSrc}" alt="Issue media" onclick="openMediaPreview(this)">
+              <div class="media-type">${isVideo ? '🎥 Video' : '📷 Photo'}</div>
+              <div class="sync-status ${m.syncStatus || (m.driveFileId ? 'synced' : 'pending')}">${m.driveFileId ? '✓' : '⏳'}</div>
+              <button class="delete-btn" onclick="deleteTaskMedia('${taskId}', 'issue', '${m.tempId}')">×</button>
+            </div>
+          `;
+        }).join('');
+        refCountEl.textContent = `${referenceMedia.length} ${t('reference file(s)')}`;
+        userCountEl.textContent = `${userMedia.length} ${t('file(s)')}`;
+      } else if (type === 'work') {
+        const container = document.getElementById(`workPreview-${taskId}`);
+        const countEl = document.getElementById(`workCount-${taskId}`);
+        container.innerHTML = media.map(m => {
+          let imgSrc = mediaDisplayUrl(m) || (m.file ? URL.createObjectURL(m.file) : 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIiB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzZiNzI4MCIgc3Ryb2tlLXdpZHRoPSIxLjUiPjxyZWN0IHg9IjIiIHk9IjIiIHdpZHRoPSIyMCIgaGVpZ2h0PSIxNiIgcng9IjIiLz48cGF0aCBkPSJNMTAgOGw4IDQtOCA0Vjh6Ii8+PC9zdmc+');
+          const isVideo = m.file?.type?.startsWith('video/') || (m.driveUrl && m.driveUrl.includes('video'));
+          return `
+            <div class="media-item" data-temp-id="${m.tempId}">
+              <img src="${imgSrc}" alt="Work media" onclick="openMediaPreview(this)">
+              <div class="media-type">${isVideo ? '🎥 Video' : '📷 Photo'}</div>
+              <div class="sync-status ${m.syncStatus || (m.driveFileId ? 'synced' : 'pending')}">${m.driveFileId ? '✓' : '⏳'}</div>
+              <button class="delete-btn" onclick="deleteTaskMedia('${taskId}', 'work', '${m.tempId}')">×</button>
+            </div>
+          `;
+        }).join('');
+        countEl.textContent = `${media.length} ${t('file(s)')}`;
+      }
+    }
+
+    async function deleteTaskMedia(taskId, type, tempId) {
+      const arr = taskStates[taskId][type === 'issue' ? 'issueMedia' : 'workMedia'];
+      const idx = arr.findIndex(m => m.tempId === tempId);
+      if (idx === -1) return;
+      const media = arr[idx];
+      removeQueuedUpload(tempId);
+      if (media.driveFileId) {
+        try {
+          await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ driveFileId: media.driveFileId })
+          }));
+        } catch (e) { console.warn('Delete from Drive failed:', e); }
+      }
+      arr.splice(idx, 1);
+      renderTaskMedia(taskId, type, arr);
+      checkTaskReady(taskId);
+      await saveState();
+    }
+
+    // ===== TIMERS =====
+    function stopAllOtherTimers(exceptId) {
+      if (activeTimerId && activeTimerId !== exceptId) {
+        stopTimer(activeTimerId, true);
+      }
+    }
+
+    async function startTimer(taskId) {
+      if (!unitPhoto) return;
+      stopAllOtherTimers(taskId);
+
+      const t = taskStates[taskId].timer;
+      if (t.interval) return;
+      t.start = now() - t.elapsed;
+      t.interval = setInterval(() => {
+        t.elapsed = now() - t.start;
+        updateTimerDisplay(taskId, t.elapsed);
+      }, 1000);
+
+      const container = document.getElementById(`timer-container-${taskId}`);
+      container.classList.add('running');
+      document.getElementById(`btn-start-${taskId}`).style.display = 'none';
+      document.getElementById(`btn-stop-${taskId}`).style.display = 'inline-block';
+
+      activeTimerId = taskId;
+      const task = tasks.find(t => t.id === taskId);
+      sendStatus('task_start', { taskId, title: task?.title, address: CONFIG.address, unit: CONFIG.unitNumber });
+      await saveState();
+    }
+
+    async function stopTimer(taskId, silent = false) {
+      const t = taskStates[taskId].timer;
+      if (!t.interval) return;
+      clearInterval(t.interval);
+      t.interval = null;
+      t.elapsed = now() - t.start;
+
+      const container = document.getElementById(`timer-container-${taskId}`);
+      container.classList.remove('running');
+      document.getElementById(`btn-start-${taskId}`).style.display = 'inline-block';
+      document.getElementById(`btn-stop-${taskId}`).style.display = 'none';
+
+      if (activeTimerId === taskId) activeTimerId = null;
+      if (!silent) {
+        const task = tasks.find(t => t.id === taskId);
+        sendStatus('task_stop', { taskId, title: task?.title, elapsed: t.elapsed, address: CONFIG.address, unit: CONFIG.unitNumber });
+      }
+      checkSubmitReady();
+      await saveState();
+    }
+
+    function updateTimerDisplay(taskId, elapsed) {
+      document.getElementById(`timer-${taskId}`).textContent = formatTime(elapsed);
+    }
+
+    // ===== SUPPLY RUNS =====
+    async function addTaskSupplyRun(taskId) {
+      if (!unitPhoto) return;
+      taskStates[taskId].supplyRuns.push({ start: formatTimestamp(now()), end: null });
+      renderTaskSupplyRuns(taskId);
+      const task = tasks.find(t => t.id === taskId);
+      sendStatus('supply_run_start', { taskId, title: task?.title, address: CONFIG.address, unit: CONFIG.unitNumber });
+      await saveState();
+    }
+
+    async function endTaskSupplyRun(taskId, index) {
+      const run = taskStates[taskId].supplyRuns[index];
+      if (!run || run.end) return;
+      run.end = formatTimestamp(now());
+      renderTaskSupplyRuns(taskId);
+      const task = tasks.find(t => t.id === taskId);
+      sendStatus('supply_run_end', { taskId, title: task?.title, address: CONFIG.address, unit: CONFIG.unitNumber });
+      await saveState();
+    }
+
+    function renderTaskSupplyRuns(taskId) {
+      const container = document.getElementById(`supplyRuns-${taskId}`);
+      const runs = taskStates[taskId].supplyRuns;
+      container.innerHTML = runs.map((run, i) => `
+        <div class="supply-run">
+          <span class="sr-start">Started ${run.start}</span>
+          ${run.end ? `<span class="sr-end">Ended ${run.end}</span>` : `<button class="btn small secondary" onclick="endTaskSupplyRun('${taskId}', ${i})">${t('Returned')}</button>`}
+        </div>
+      `).join('');
+    }
+
+    async function addGlobalSupplyRun() {
+      if (!unitPhoto) return;
+      window.globalSupplyRuns.push({ start: formatTimestamp(now()), end: null, note: '' });
+      renderGlobalSupplyRuns();
+      sendStatus('supply_run_start', { taskId: 'global', title: 'Global supply run', address: CONFIG.address, unit: CONFIG.unitNumber });
+      await saveState();
+    }
+
+    async function endGlobalSupplyRun(index) {
+      const run = window.globalSupplyRuns[index];
+      if (!run || run.end) return;
+      run.end = formatTimestamp(now());
+      renderGlobalSupplyRuns();
+      sendStatus('supply_run_end', { taskId: 'global', title: 'Global supply run', address: CONFIG.address, unit: CONFIG.unitNumber });
+      await saveState();
+    }
+
+    function renderGlobalSupplyRuns() {
+      const container = document.getElementById('globalSupplyRuns');
+      container.innerHTML = window.globalSupplyRuns.map((run, i) => {
+        const startTime = run.start ? new Date(run.start).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
+        const endTime = run.end ? new Date(run.end).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
+        const duration = run.start && run.end ? formatDuration(new Date(run.end) - new Date(run.start)) : '';
+        return `
+        <div class="supply-run">
+          <span style="font-size:12px;color:#6b7280;min-width:100px">${startTime}</span>
+          ${run.end ? `<span style="font-size:12px;color:#22c55e;min-width:100px">${endTime} · ${duration}</span>` : `<button class="btn secondary" onclick="endGlobalSupplyRun(${i})" style="padding:4px 12px;font-size:12px">${t('Returned')}</button>`}
+        </div>
+      `}).join('');
+    }
+
+    // ===== VALIDATION =====
+    function getMissingFields(taskId) {
+      const ts = taskStates[taskId];
+      const status = document.getElementById(`status-${taskId}`)?.value;
+      const hasIssueDesc = ts.issueDesc.trim().length > 0;
+      const hasUserIssueMedia = ts.issueMedia.some(m => !m.isBriefing);
+      const hasStatus = !!status;
+      const missing = [];
+      
+      // Check if any trip has a no-access outcome
+      const anyTripNoAccess = tripAccess.some(t => t.tenantStatus && !t.entryTime);
+      
+      if (!anyTripNoAccess) {
+        if (!hasStatus) missing.push('Status');
+        if (!hasIssueDesc) missing.push('Issue Description');
+        if (!hasUserIssueMedia) missing.push('Before Photos (Your Photos)');
+      }
+      // If any trip has no-access outcome, no task fields are required
+      return missing;
+    }
+
+    function checkTaskReady(taskId, silent = false) {
+      const missing = getMissingFields(taskId);
+      return missing.length === 0;
+    }
+
+    function checkSubmitReady() {
+      const unitPhotoReady = !!unitPhoto;
+      // Back-compat: if tripAccess not initialized or empty, don't block on access
+      const hasAccess = (typeof tripAccess !== 'undefined' && tripAccess.length) 
+        ? tripAccess.some(t => t.entryTime) 
+        : true;
+      const allTripsNoAccess = (typeof tripAccess !== 'undefined' && tripAccess.length)
+        ? tripAccess.every(t => t.tenantStatus && !t.entryTime)
+        : false;
+      
+      if (!unitPhotoReady) {
+        document.getElementById('submitBtn').disabled = true;
+        document.getElementById('submitHint').textContent = t('Take unit photo to enable submission');
+        return;
+      }
+      // Allow submit if: has access gained OR all trips are no-access outcomes
+      if (!hasAccess && !allTripsNoAccess) {
+        document.getElementById('submitBtn').disabled = true;
+        document.getElementById('submitHint').textContent = t('Gain access (click Got Access) or record no-access outcome for all trips');
+        return;
+      }
+      const accessReady = (typeof checkTripAccessReady === 'function' ? checkTripAccessReady() : true);
+      if (!accessReady) {
+        document.getElementById('submitBtn').disabled = true;
+        document.getElementById('submitHint').textContent = t('Complete access log for all trips (entry time + tenant status)');
+        return;
+      }
+      let allMissing = [];
+      tasks.forEach(t => {
+        const missing = getMissingFields(t.id);
+        if (missing.length > 0) {
+          allMissing.push(`${t.title}: ${missing.join(', ')}`);
+        }
+      });
+      const allReady = allMissing.length === 0;
+      document.getElementById('submitBtn').disabled = !allReady;
+      if (allReady) {
+        document.getElementById('submitHint').textContent = t('All tasks complete — ready to submit');
+      } else {
+        document.getElementById('submitHint').textContent = t('Missing: ') + allMissing.join('; ');
+      }
+    }
+
+    // ===== UPLOAD QUEUE =====
+    function removeQueuedUpload(tempId) {
+      if (!tempId) return;
+      uploadQueue = uploadQueue.filter(item => item.metadata?.tempId !== tempId);
+    }
+
+    async function queueUpload(file, taskId, type, metadata) {
+      uploadQueue.push({ file, dataUrl: metadata?.dataUrl, taskId, type, metadata, timestamp: Date.now(), retries: 0 });
+      updateSyncIndicator(IS_OFFLINE ? 'offline' : 'syncing', IS_OFFLINE ? `Saved offline — ${uploadQueue.length} queued` : `Syncing ${uploadQueue.length} ${t('file(s)...')}`);
+      if (!isSyncing) flushUploadQueue();
+      await saveState();
+    }
+
+    function buildMediaFileName(taskId, type, sequence, file) {
+      const mimeExtensions = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'application/pdf': '.pdf' };
+      const extension = mimeExtensions[file?.type] || ((file?.name || '').match(/\.[a-z0-9]{1,8}$/i) || [''])[0].toLowerCase();
+      const safeType = String(type || 'media').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'media';
+      return `${String(taskId).replace(/[^0-9]/g, '')}-${safeType}-${String(sequence).padStart(2, '0')}${extension}`;
+    }
+
+    async function flushUploadQueue() {
+      if (IS_OFFLINE || isSyncing || uploadQueue.length === 0) return;
+      isSyncing = true;
+      try {
+        while (uploadQueue.length > 0) {
+          if (!driveFolderPath) {
+            updateSyncIndicator('failed', 'Drive folder is not ready');
+            break;
+          }
+          const batch = uploadQueue.splice(0, CONFIG.maxBatchSize);
+          await uploadBatch(batch);
+          if (!driveFolderPath) break;
+        }
+      } finally {
+        isSyncing = false;
+      }
+      if (uploadQueue.length === 0) {
+        updateSyncIndicator('synced', 'All synced');
+      } else if (driveFolderPath) {
+        updateSyncIndicator('failed', 'Some files could not be synced');
+      }
+    }
+
+    async function uploadBatch(batch) {
+      if (IS_OFFLINE) return;
+      // Group items by each task's Drive folder so files for different tasks
+      // land in their own task folder instead of all in the first task's folder.
+      const groups = new Map();
+      for (const item of batch) {
+        const fp = item.taskId ? (taskFolderPaths.get(String(item.taskId)) || driveFolderPath) : driveFolderPath;
+        if (!groups.has(fp)) groups.set(fp, { folderPath: fp, items: [] });
+        groups.get(fp).items.push(item);
+      }
+      function applyResult(item, result) {
+        if (!(result?.success && (result.driveFileId || result.fileId) && (result.driveUrl || result.webViewLink))) return false;
+        const driveFileId = result.driveFileId || result.fileId;
+        const driveUrl = result.driveUrl || result.webViewLink;
+        if (item.taskId === null && item.type === 'unit' && unitPhoto) {
+          unitPhoto.driveFileId = driveFileId; unitPhoto.driveUrl = driveUrl; unitPhoto.syncStatus = 'synced';
+          renderUnitPhotoPreview();
+        } else if (item.taskId && taskStates[item.taskId] && item.type === 'issue') {
+          const media = taskStates[item.taskId].issueMedia.find(m => m.tempId === item.metadata.tempId);
+          if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; }
+          renderTaskMedia(item.taskId, 'issue', taskStates[item.taskId].issueMedia);
+        } else if (item.taskId && taskStates[item.taskId] && item.type === 'work') {
+          const media = taskStates[item.taskId].workMedia.find(m => m.tempId === item.metadata.tempId);
+          if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; }
+          renderTaskMedia(item.taskId, 'work', taskStates[item.taskId].workMedia);
+        }
+        // Fetch the Drive original so the synced image displays in the form
+        // instead of showing a blank tile (driveFileId alone yields no src).
+        if (imageLike({ type: item.type, fileName: item.metadata?.fileName })) {
+          ensureOriginalMedia({ ...item.metadata, tempId: item.metadata.tempId, driveFileId }).catch(() => {});
+        }
+        return true;
+      }
+      for (const [folderPath, group] of groups) {
+        const formData = new FormData();
+        formData.append('folderPath', folderPath);
+        formData.append('tripNumber', tripNumber);
+        group.items.forEach((item, i) => {
+          formData.append(`file_${i}`, item.file, buildMediaFileName(item.taskId, item.type, i + 1, item.file));
+          const uploadMetadata = { ...item.metadata };
+          delete uploadMetadata.dataUrl; // Keep the original blob only in the multipart file part.
+          formData.append(`metadata_${i}`, JSON.stringify({ ...uploadMetadata, taskId: item.taskId, type: item.type }));
+        });
+        let data = null;
+        try {
+          const res = await fetch(CONFIG.syncUrl, {
+            method: 'POST',
+            body: formData,
+            headers: CONFIG.signature ? { 'x-signature': CONFIG.signature, 'x-expiration': CONFIG.expiration } : {}
+          });
+          const bodyText = await res.text();
+          try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
+          if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
+          if (!data || typeof data !== 'object') throw new Error('Upload server returned an invalid response');
+          const results = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
+          const resultsByTempId = new Map(results.filter(r => r.tempId).map(r => [r.tempId, r]));
+          let groupSucceeded = 0;
+          group.items.forEach((item, index) => {
+            const result = resultsByTempId.get(item.metadata?.tempId) || results[index];
+            if (applyResult(item, result)) groupSucceeded++;
+            else {
+              item.retries++;
+              if (item.retries < 3) {
+                group.retryItems = group.retryItems || [];
+                group.retryItems.push(item);
+              } else updateSyncIndicator('failed', `Upload failed after ${item.retries} attempts`);
+            }
+          });
+          if (results.length !== group.items.length || !data.success) {
+            console.warn('Some media uploads failed', data.error || `${results.length}/${group.items.length} results`);
+          } else if (groupSucceeded === group.items.length) {
+            console.log(`Media sync OK: ${groupSucceeded}/${group.items.length} files uploaded to ${folderPath}`);
+          }
+          // Retry failed items for this group.
+          const retryItems = (group.retryItems || []).filter(item => item.retries < 3);
+          if (retryItems.length) {
+            const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
+            setTimeout(async () => {
+              uploadQueue.push(...retryItems);
+              await saveState();
+              flushUploadQueue();
+            }, delay);
+          } else if (group.failedCount) {
+            updateSyncIndicator('failed', 'Upload failed after retries');
+          }
+        } catch (e) {
+          addDiagnostic('Media Upload (sync-media)', e, { request: { folderPath, itemCount: group.items.length, taskIds: group.items.map(i => i.taskId) }, response: data });
+          console.error('Upload failed:', e);
+          let failedBatch = group.items;
+          try {
+            if (data && typeof data === 'object') {
+              const errResults = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
+              const errByTempId = new Map(errResults.filter(r => r.tempId).map(r => [r.tempId, r]));
+              failedBatch = [];
+              group.items.forEach(item => {
+                const result = errByTempId.get(item.metadata?.tempId) || errResults[group.items.indexOf(item)];
+                if (!applyResult(item, result)) { item.retries++; failedBatch.push(item); }
+              });
+            } else {
+              group.items.forEach(item => { item.retries++; failedBatch.push(item); });
+            }
+          } catch (parseErr) {
+            console.warn('Could not parse partial upload results:', parseErr);
+            group.items.forEach(item => { item.retries++; failedBatch.push(item); });
+          }
+          const retryItems = failedBatch.filter(item => item.retries < 3);
+          if (retryItems.length) {
+            const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
+            setTimeout(async () => {
+              uploadQueue.push(...retryItems);
+              await saveState();
+              flushUploadQueue();
+            }, delay);
+          } else if (failedBatch.length) {
+            updateSyncIndicator('failed', 'Upload failed after retries');
+          }
+        }
+      }
+      await saveState();
+    }
+
+    // ===== STATUS UPDATES =====
+    const STATUS_RETRY_KEY = 'taskFormStatusRetryQueue';
+    function loadStatusRetryQueue() {
+      try {
+        const queued = JSON.parse(localStorage.getItem(STATUS_RETRY_KEY) || '[]');
+        return Array.isArray(queued) ? queued : [];
+      } catch (_) { return []; }
+    }
+    function saveStatusRetryQueue(queue) {
+      try { localStorage.setItem(STATUS_RETRY_KEY, JSON.stringify(queue.slice(-50))); } catch (_) {}
+    }
+    async function postStatus(body) {
+      const response = await fetch(CONFIG.statusUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (!response.ok) throw new Error(`Status notification HTTP ${response.status}`);
+      const result = await response.json();
+      if (result.success !== true || result.queued !== true) throw new Error('Status notification was not queued');
+      return result;
+    }
+    async function flushStatusRetryQueue() {
+      if (IS_OFFLINE || !CONFIG.chatId) return;
+      const queue = loadStatusRetryQueue();
+      if (!queue.length) return;
+      const remaining = [];
+      for (const body of queue) {
+        try { await postStatus(body); } catch (_) { remaining.push(body); }
+      }
+      saveStatusRetryQueue(remaining);
+    }
+    function sendStatus(eventType, payload = {}) {
+      if (!CONFIG.chatId) {
+        showStatus('warn', '⚠️ WhatsApp notifications disabled: open the form with a chatId in the URL');
+        console.warn('Status notification skipped: missing chatId', eventType);
+        return;
+      }
+      const messages = {
+        unit_photo: `📍 *Technician at unit* — ${CONFIG.techName || 'Tech'} arrived at ${CONFIG.address} Unit ${CONFIG.unitNumber}`,
+        access_gained: `🔓 *Access gained* — ${CONFIG.techName || 'Tech'} entered ${CONFIG.address} Unit ${CONFIG.unitNumber} (tenant answered)`,
+        tenant_no_answer: `🚪 *No answer* — ${CONFIG.techName || 'Tech'} waited 5+ min at ${CONFIG.address} Unit ${CONFIG.unitNumber}, no answer`,
+        access_refused: `🚫 *Entry refused* — Tenant refused entry at ${CONFIG.address} Unit ${CONFIG.unitNumber}`,
+        task_start: `▶️ *Task started* — ${payload.title || 'Task'} at ${CONFIG.address} Unit ${CONFIG.unitNumber}`,
+        task_stop: `⏹️ *Task paused* — ${payload.title || 'Task'} at ${CONFIG.address} Unit ${CONFIG.unitNumber} (${Math.round((payload.elapsed||0)/60000)} min)`,
+        supply_run_start: `📦 *Supply run* — ${CONFIG.techName || 'Tech'} went for supplies (${payload.title || ''})`,
+        supply_run_end: `📦 *Supply run complete* — ${CONFIG.techName || 'Tech'} returned from supplies`
+      };
+      const message = messages[eventType] || `${eventType} at ${CONFIG.address} Unit ${CONFIG.unitNumber}`;
+      const body = {
+        chatId: CONFIG.chatId,
+        technician: CONFIG.techName,
+        property: CONFIG.propertyName,
+        address: CONFIG.address,
+        unit: CONFIG.unitNumber,
+        eventType,
+        payload,
+        timestamp: formatTimestamp(now()),
+        message
+      };
+      if (IS_OFFLINE) {
+        const queue = loadStatusRetryQueue();
+        queue.push(body);
+        saveStatusRetryQueue(queue);
+        return;
+      }
+      postStatus(body).catch(() => {
+        const queue = loadStatusRetryQueue();
+        queue.push(body);
+        saveStatusRetryQueue(queue);
+      });
+    }
+    window.addEventListener('online', () => {
+      setConnectivity(false);
+      flushStatusRetryQueue();
+    });
+
+    // ===== PDF GENERATION =====
+    async function loadJsPDF() {
+      if (typeof window.jspdf !== 'undefined') {
+        window.jsPDF = window.jspdf.jsPDF;
+        return;
+      }
+      try {
+        await Promise.race([
+          new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = '/js/jspdf.umd.min.js';
+            s.onload = resolve;
+            s.onerror = reject;
+            document.head.appendChild(s);
+          }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('jsPDF load timeout')), 5000))
+        ]);
+        window.jsPDF = window.jspdf.jsPDF;
+      } catch (e) {
+        const err = new Error('jsPDF failed to load — PDF generation unavailable: ' + e.message);
+        console.error(err.message);
+        window.jsPDF = null;
+        throw err;
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    async function generatePDF() {
+      const { jsPDF } = window;
+      if (!jsPDF || typeof jsPDF !== 'function') {
+        const err = new Error('jsPDF not available — PDF generation failed');
+        console.error(err.message);
+        throw err;
+      }
+
+      try {
+        const doc = new jsPDF({ unit: 'pt', format: 'letter' });
+        const pageWidth = doc.internal && doc.internal.pageSize && typeof doc.internal.pageSize.getWidth === 'function'
+          ? doc.internal.pageSize.getWidth()
+          : 612;
+        const pageHeight = doc.internal && doc.internal.pageSize && typeof doc.internal.pageSize.getHeight === 'function'
+          ? doc.internal.pageSize.getHeight()
+          : 792;
+        const margin = 45;
+        const contentWidth = pageWidth - 2 * margin;
+        let y = 30;
+
+        // ----- Palette -----
+        const NAVY = [20, 28, 58];
+        const BLUE = [59, 130, 246];
+        const BLUE_LIGHT = [219, 234, 254];
+        const GRAY_BG = [248, 250, 252];
+        const GRAY_LINE = [226, 232, 240];
+        const GRAY_TEXT = [100, 110, 120];
+        const INK = [26, 26, 46];
+        const MUTED = [150, 150, 165];
+        const GREEN = [34, 197, 94];
+        const AMBER = [234, 179, 8];
+        const RED = [239, 68, 68];
+        const PURPLE = [168, 85, 247];
+        const DASH = '-';
+
+        const statusColor = (s) => {
+          switch (s) {
+            case 'completed': return GREEN;
+            case 'partial':   return AMBER;
+            case 'blocked':   return RED;
+            case 'not_needed':return MUTED;
+            default:          return BLUE;
+          }
+        };
+
+        const tradeColor = (t) => {
+          const tLow = String(t || '').toLowerCase();
+          if (tLow.includes('electrical')) return BLUE;
+          if (tLow.includes('hvac') || tLow.includes('heating') || tLow.includes('cooling')) return [234, 88, 12];
+          if (tLow.includes('plumb') || tLow.includes('pipe')) return GREEN;
+          if (tLow.includes('appliance')) return PURPLE;
+          if (tLow.includes('pest')) return [20, 184, 166];
+          if (tLow.includes('lock') || tLow.includes('key')) return MUTED;
+          return BLUE;
+        };
+
+        const fmtDate = (ts) => {
+          if (!ts) return DASH;
+          try {
+            return new Date(ts).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+          } catch(e) { return DASH; }
+        };
+
+        const drawBadge = (x, yPos, w, h, text, bgColor, textColor = [255, 255, 255], fontSize = 7) => {
+          doc.setFillColor(bgColor[0], bgColor[1], bgColor[2]);
+          doc.roundedRect(x, yPos, w, h, 2.5, 2.5, 'F');
+          doc.setTextColor(textColor[0], textColor[1], textColor[2]);
+          doc.setFontSize(fontSize);
+          doc.setFont('helvetica', 'bold');
+          doc.text(text, x + 3, yPos + h / 2 + 2.2);
+        };
+
+        const sectionHeader = (x, yPos, text, accent) => {
+          doc.setFillColor(accent[0], accent[1], accent[2]);
+          doc.roundedRect(x, yPos, 4, 12, 2, 2, 'F');
+          doc.setFontSize(10.5);
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(INK[0], INK[1], INK[2]);
+          doc.text(text, x + 10, yPos + 9);
+        };
+
+        const checkPageBreak = (needed = 40) => {
+          if (y + needed > pageHeight - 70) {
+            if (y > 700) { doc.addPage(); y = 40; }
+            if (y > 700) { doc.addPage(); y = 40; }
+            doc.addPage();
+            currentPage++;
+            renderPageHeader(false);
+            y = 48;
+          }
+        };
+
+        const splitText = (text, width) => {
+          if (typeof doc.splitTextToSize === 'function') {
+            return doc.splitTextToSize(String(text), width);
+          }
+          return [String(text)];
+        };
+
+        const escapeHtml = (str) => {
+          return String(str).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        };
+
+        // ----- Collect data once -----
+        let totalMinutes = 0;
+        let completedCount = 0;
+        let totalMedia = 0;
+        let totalWaitMinutes = 0;
+        const taskSummary = [];
+        const allMaterials = [];
+        const allNotes = [];
+
+        tasks.forEach((task, i) => {
+          const ts = taskStates && taskStates[task.id] ? taskStates[task.id] : {};
+          const statusEl = document.getElementById('status-' + task.id);
+          const status = statusEl ? statusEl.value || 'pending' : (ts.status || 'pending');
+          const elapsedMin = Math.round((ts.timer && ts.timer.elapsed) ? ts.timer.elapsed / 60000 : 0);
+          totalMinutes += elapsedMin;
+          if (status === 'completed') completedCount++;
+
+          const issueMedList = (ts.issueMedia && Array.isArray(ts.issueMedia)) ? ts.issueMedia.filter(m => !m.isBriefing) : [];
+          const workMedList = (ts.workMedia && Array.isArray(ts.workMedia)) ? ts.workMedia : [];
+          totalMedia += issueMedList.length + workMedList.length;
+
+          if (ts.materials) allMaterials.push({ task: String(task.title || 'Task'), mat: String(ts.materials) });
+          if (ts.notes) allNotes.push({ task: String(task.title || 'Task'), note: String(ts.notes) });
+
+          taskSummary.push({
+            num: i + 1,
+            title: String(task.title || 'Task'),
+            trade: String(task.trade || 'General'),
+            status: status,
+            time: elapsedMin,
+            media: issueMedList.length + workMedList.length
+          });
+          });
+
+          // ===== Translate Spanish materials/notes to English for PDF =====
+          if (currentLang === 'es') {
+          for (const item of allMaterials) {
+            item.mat = await translateTextViaAPI(item.mat, 'en', 'es');
+          }
+          for (const item of allNotes) {
+            item.note = await translateTextViaAPI(item.note, 'en', 'es');
+          }
+          }
+
+          if (tripAccess && Array.isArray(tripAccess)) {
+          tripAccess.forEach((trip) => {
+            totalWaitMinutes += (trip.waitMinutes || 0);
+          });
+        }
+
+        const totalPagesEstimate = 1; // placeholder, corrected at end
+        let currentPage = 1;
+
+        // ================= PAGE HEADER (every page) =================
+        const renderPageHeader = (isFirstPage) => {
+          y = 30;
+          if (isFirstPage) {
+            // Full hero banner
+            doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+            doc.roundedRect(0, 0, pageWidth, 78, 0, 0, 'F');
+            doc.setFillColor(BLUE[0], BLUE[1], BLUE[2]);
+            doc.roundedRect(0, 78, pageWidth, 4, 0, 0, 'F');
+
+            doc.setTextColor(255, 255, 255);
+            doc.setFontSize(20);
+            doc.setFont('helvetica', 'bold');
+            doc.text('Task Completion Report', margin, 36);
+
+            doc.setFontSize(10);
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(190, 200, 220);
+            doc.text('Professional Maintenance Report', margin, 50);
+
+            doc.setFontSize(11);
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(255, 255, 255);
+            const propText = String(CONFIG.propertyName || 'Property Report');
+            doc.text(propText, margin, 64);
+            doc.setFontSize(9);
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(200, 205, 220);
+            doc.text(fmtDate(now()), pageWidth - margin, 64, { align: 'right' });
+
+            y = 105;
+          } else {
+            // Compact header on continuation pages
+            doc.setDrawColor(GRAY_LINE[0], GRAY_LINE[1], GRAY_LINE[2]);
+            doc.setLineWidth(0.5);
+            doc.line(0, 22, pageWidth, 22);
+            doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+            doc.rect(0, 22, pageWidth, 16, 'F');
+            doc.setTextColor(255, 255, 255);
+            doc.setFontSize(9.5);
+            doc.setFont('helvetica', 'bold');
+            doc.text('Task Completion Report - ' + String(CONFIG.propertyName || 'Property Report'), margin, 34);
+            doc.setFontSize(8);
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(200, 205, 220);
+            doc.text(fmtDate(now()), pageWidth - margin, 34, { align: 'right' });
+
+            y = 48;
+          }
+        };
+
+        // ----- Render Page 1 header -----
+        renderPageHeader(true);
+
+        // ================= JOB DETAILS CARD =================
+        checkPageBreak(100);
+        doc.setFillColor(GRAY_BG[0], GRAY_BG[1], GRAY_BG[2]);
+        doc.setDrawColor(GRAY_LINE[0], GRAY_LINE[1], GRAY_LINE[2]);
+        doc.setLineWidth(0.5);
+        doc.roundedRect(margin, y, contentWidth, 95, 6, 6, 'FD');
+        doc.setFillColor(BLUE[0], BLUE[1], BLUE[2]);
+        doc.roundedRect(margin + 4, y + 8, 4, 79, 2, 2, 'F');
+
+        sectionHeader(margin + 16, y + 18, 'Job Details', BLUE);
+
+        const infoRows = [
+          ['Technician:', String(CONFIG.techName || DASH), 'Property:', String(CONFIG.propertyName || DASH)],
+          ['Address:', String(CONFIG.address || DASH), 'Unit:', String(CONFIG.unitNumber || DASH)],
+          ['Trip:', String(tripNumber || '1'), 'Generated:', fmtDate(now())]
+        ];
+
+        let infoY = y + 38;
+        infoRows.forEach(([l1, v1, l2, v2]) => {
+          doc.setFontSize(8.5);
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(GRAY_TEXT[0], GRAY_TEXT[1], GRAY_TEXT[2]);
+          doc.text(l1, margin + 16, infoY);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(INK[0], INK[1], INK[2]);
+          doc.text(v1, margin + 75, infoY);
+
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(GRAY_TEXT[0], GRAY_TEXT[1], GRAY_TEXT[2]);
+          doc.text(l2, margin + 260, infoY);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(INK[0], INK[1], INK[2]);
+          doc.text(v2, margin + 315, infoY);
+
+          infoY += 16;
+        });
+
+        y += 110;
+
+        // ================= ACCESS LOG =================
+        if (tripAccess && tripAccess.length) {
+          checkPageBreak(55 + tripAccess.length * 14);
+          doc.setFillColor(GRAY_BG[0], GRAY_BG[1], GRAY_BG[2]);
+          doc.setDrawColor(GRAY_LINE[0], GRAY_LINE[1], GRAY_LINE[2]);
+          doc.setLineWidth(0.5);
+          doc.roundedRect(margin, y, contentWidth, 30 + (tripAccess.length * 14), 6, 6, 'FD');
+          doc.setFillColor(BLUE[0], BLUE[1], BLUE[2]);
+          doc.roundedRect(margin + 4, y + 8, 4, 14, 2, 2, 'F');
+
+          sectionHeader(margin + 16, y + 16, 'Access Log', BLUE);
+
+          doc.setFontSize(8.5);
+          const statusLabels = { answered: 'Answered', no_answer: 'No Answer', not_home: 'Not Home', refused: 'Refused' };
+          let accY = y + 34;
+          tripAccess.forEach((trip) => {
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(75, 85, 99);
+            doc.text('Trip ' + String(trip.tripNumber || 1), margin + 16, accY);
+
+            if (trip.entryTime) {
+              const entryStr = fmtDate(trip.entryTime);
+              const methodLabel = String(trip.method || DASH);
+              const statusLabel = statusLabels[trip.tenantStatus] || trip.tenantStatus || DASH;
+              const info = 'Entry: ' + entryStr + '  |  Waited: ' + String(trip.waitMinutes || 0) + 'm  |  Method: ' + methodLabel + '  |  Status: ' + statusLabel;
+              doc.setFont('helvetica', 'normal');
+              doc.setTextColor(INK[0], INK[1], INK[2]);
+              doc.text(info, margin + 100, accY);
+            } else {
+              doc.setFont('helvetica', 'normal');
+              doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+              doc.text('Not completed', margin + 100, accY);
+            }
+            accY += 14;
+          });
+          y += 30 + (tripAccess.length * 14) + 10;
+        }
+
+        // ================= TASKS LOOP =================
+        tasks.forEach((task, i) => {
+          const ts = taskStates && taskStates[task.id] ? taskStates[task.id] : {};
+          const statusEl = document.getElementById('status-' + task.id);
+          const status = statusEl ? statusEl.value || DASH : (ts.status || DASH);
+          const elapsedMin = Math.round((ts.timer && ts.timer.elapsed) ? ts.timer.elapsed / 60000 : 0);
+
+          const issueMedList = (ts.issueMedia && Array.isArray(ts.issueMedia)) ? ts.issueMedia.filter(m => !m.isBriefing) : [];
+          const workMedList = (ts.workMedia && Array.isArray(ts.workMedia)) ? ts.workMedia : [];
+
+          // Estimate block height for page-break decision
+          const issueLines = ts.issueDesc ? splitText(String(ts.issueDesc), contentWidth - 40).length : 0;
+          const beforeRows = Math.ceil(issueMedList.length / 6);
+          const afterRows = Math.ceil(workMedList.length / 6);
+          const beforeH = issueMedList.length > 0 ? 14 + (beforeRows * 72) : 0;
+          const afterH = workMedList.length > 0 ? 14 + (afterRows * 72) : 0;
+          const matLines = ts.materials ? splitText(String(ts.materials), contentWidth - 40).length : 0;
+          const noteLines = ts.notes ? splitText(String(ts.notes), contentWidth - 40).length : 0;
+          const textH = (issueLines > 0 ? issueLines * 12 + 16 : 0) + (matLines > 0 ? matLines * 12 + 16 : 0) + (noteLines > 0 ? noteLines * 12 + 16 : 0);
+          const blockH = 62 + 24 + beforeH + afterH + textH + 18;
+
+          checkPageBreak(blockH + 15);
+
+          // Task Card Container
+          doc.setFillColor(255, 255, 255);
+          doc.setDrawColor(GRAY_LINE[0], GRAY_LINE[1], GRAY_LINE[2]);
+          doc.setLineWidth(0.5);
+          doc.roundedRect(margin, y, contentWidth, blockH, 6, 6, 'S');
+
+          // Trade badge at top-right of card
+          const tradeCol = tradeColor(task.trade);
+          const tradeText = String(task.trade || 'General').toUpperCase();
+          const tradeW = doc.getTextWidth(tradeText) + 14;
+          drawBadge(pageWidth - margin - tradeW - 8, y + 10, tradeW, 16, tradeText, tradeCol);
+
+          // Task number + title
+          doc.setFontSize(11.5);
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(INK[0], INK[1], INK[2]);
+          doc.text(String(i + 1) + '. ' + String(task.title || 'Task'), margin + 16, y + 24);
+
+          // Status badge
+          const statusCol = statusColor(status);
+          const statusText = String(status).replace('_', ' ').toUpperCase();
+          const statusW = doc.getTextWidth(statusText) + 14;
+          drawBadge(margin + 16, y + 36, statusW, 16, statusText, statusCol);
+
+          // Time chip
+          const timeText = String(elapsedMin) + ' min';
+          const timeW = doc.getTextWidth(timeText) + 14;
+          doc.setFillColor(GRAY_BG[0], GRAY_BG[1], GRAY_BG[2]);
+          doc.roundedRect(pageWidth - margin - timeW - 8, y + 36, timeW, 16, 8, 8, 'F');
+          doc.setTextColor(GRAY_TEXT[0], GRAY_TEXT[1], GRAY_TEXT[2]);
+          doc.setFontSize(8);
+          doc.setFont('helvetica', 'bold');
+          doc.text(timeText, pageWidth - margin - timeW - 6, y + 36 + 10);
+
+          y += 60;
+
+          // Issue Description
+          if (ts.issueDesc) {
+            checkPageBreak(30);
+            doc.setFontSize(8.5);
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(GRAY_TEXT[0], GRAY_TEXT[1], GRAY_TEXT[2]);
+            doc.text('Issue Description', margin + 16, y);
+            y += 11;
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(INK[0], INK[1], INK[2]);
+            const issueLinesArr = splitText(String(ts.issueDesc), contentWidth - 32);
+            doc.text(issueLinesArr, margin + 16, y);
+            y += issueLinesArr.length * 12 + 10;
+          }
+
+          // ===== Before Photos Gallery =====
+          if (issueMedList.length > 0) {
+            checkPageBreak(80);
+            doc.setFontSize(8.5);
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(GRAY_TEXT[0], GRAY_TEXT[1], GRAY_TEXT[2]);
+            doc.text('Before Photos', margin + 16, y);
+            y += 12;
+
+            let curX = margin + 16;
+            let curY = y;
+            const imgW = 58;
+            const imgH = 58;
+            const gap = 8;
+            const maxPerRow = Math.floor((contentWidth - 32) / (imgW + gap));
+
+            issueMedList.forEach((m, idx) => {
+              if (!m.thumbDataUrl) return;
+              try {
+                if (idx > 0 && idx % maxPerRow === 0) {
+                  curX = margin + 16;
+                  curY += imgH + 10;
+                }
+                checkPageBreak(imgH + 12);
+                curY = y;
+                doc.addImage(m.thumbDataUrl, 'JPEG', curX, curY, imgW, imgH);
+                doc.setDrawColor(GRAY_LINE[0], GRAY_LINE[1], GRAY_LINE[2]);
+                doc.setLineWidth(0.5);
+                doc.roundedRect(curX, curY, imgW, imgH, 3, 3, 'S');
+                if (m.driveUrl) {
+                  doc.link(curX, curY, imgW, imgH, { url: m.driveUrl });
+                }
+                curX += imgW + gap;
+              } catch (e) {}
+            });
+            y = curY + imgH + 10;
+          }
+
+          // ===== After Photos Gallery =====
+          if (workMedList.length > 0) {
+            checkPageBreak(80);
+            doc.setFontSize(8.5);
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(GRAY_TEXT[0], GRAY_TEXT[1], GRAY_TEXT[2]);
+            doc.text('After Photos', margin + 16, y);
+            y += 12;
+
+            let curX = margin + 16;
+            let curY = y;
+            const imgW2 = 58;
+            const imgH2 = 58;
+            const gap2 = 8;
+            const maxPerRow2 = Math.floor((contentWidth - 32) / (imgW2 + gap2));
+
+            workMedList.forEach((m, idx) => {
+              if (!m.thumbDataUrl) return;
+              try {
+                if (idx > 0 && idx % maxPerRow2 === 0) {
+                  curX = margin + 16;
+                  curY += imgH2 + 10;
+                }
+                checkPageBreak(imgH2 + 12);
+                curY = y;
+                doc.addImage(m.thumbDataUrl, 'JPEG', curX, curY, imgW2, imgH2);
+                doc.setDrawColor(GRAY_LINE[0], GRAY_LINE[1], GRAY_LINE[2]);
+                doc.setLineWidth(0.5);
+                doc.roundedRect(curX, curY, imgW2, imgH2, 3, 3, 'S');
+                if (m.driveUrl) {
+                  doc.link(curX, curY, imgW2, imgH2, { url: m.driveUrl });
+                }
+                curX += imgW2 + gap2;
+              } catch (e) {}
+            });
+            y = curY + imgH2 + 10;
+          }
+
+          // Materials
+          if (ts.materials) {
+            checkPageBreak(30);
+            doc.setFontSize(8.5);
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(GRAY_TEXT[0], GRAY_TEXT[1], GRAY_TEXT[2]);
+            doc.text('Materials Used', margin + 16, y);
+            y += 11;
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(INK[0], INK[1], INK[2]);
+            const matLinesArr = splitText(String(ts.materials), contentWidth - 32);
+            doc.text(matLinesArr, margin + 16, y);
+            y += matLinesArr.length * 12 + 10;
+          }
+
+          // Technician Notes
+          if (ts.notes) {
+            checkPageBreak(30);
+            doc.setFontSize(8.5);
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(GRAY_TEXT[0], GRAY_TEXT[1], GRAY_TEXT[2]);
+            doc.text('Technician Notes', margin + 16, y);
+            y += 11;
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(INK[0], INK[1], INK[2]);
+            const noteLinesArr = splitText(String(ts.notes), contentWidth - 32);
+            doc.text(noteLinesArr, margin + 16, y);
+            y += noteLinesArr.length * 12 + 10;
+          }
+
+          y += 16; // gap between cards
+        });
+
+        // ================= SUMMARY SECTION (AT END) =================
+        // Pass 1: simulate all y increments to compute exact content height
+        let simY = y;
+        simY += 18; // section header block
+        simY += 56; // metrics grid (2 rows x 28)
+        simY += 22; // table title (14) + header (8)
+        simY += taskSummary.length * 11; // table rows
+        simY += 8; // gap after table
+        if (totalWaitMinutes > 0 || (tripAccess && tripAccess.length)) {
+          simY += 22; // section title + padding
+          simY += 10; // total wait line
+          if (tripAccess && tripAccess.length) {
+            simY += tripAccess.length * 8; // per-trip lines
+          }
+          simY += 4; // bottom padding
+        }
+        if (allMaterials.length > 0) {
+          simY += 22; // section title + padding
+          simY += allMaterials.length * 8; // per-material lines
+          simY += 4; // bottom padding
+        }
+        simY += 12; // bottom padding (tightened from 16)
+        const summaryContentH = simY - y;
+
+        checkPageBreak(summaryContentH + 20);
+        const summaryStartY = y;
+
+        // Draw navy background with exact content height
+        doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+        doc.roundedRect(margin, summaryStartY, contentWidth, summaryContentH, 6, 6, 'F');
+
+        sectionHeader(margin + 16, summaryStartY + 18, 'Job Summary', BLUE);
+
+        // Metrics grid (2 rows x 3 cols)
+        const metrics = [
+          { label: 'Total Tasks', value: tasks.length },
+          { label: 'Completed', value: completedCount, color: GREEN },
+          { label: 'Pending', value: tasks.length - completedCount, color: RED },
+          { label: 'Total Time', value: String(totalMinutes) + ' min', color: BLUE },
+          { label: 'Wait Time', value: String(totalWaitMinutes) + ' min', color: PURPLE },
+          { label: 'Photos', value: totalMedia, color: BLUE }
+        ];
+
+        const metricW = (contentWidth - 48) / 3;
+        let metricX = margin + 16;
+        let metricY = summaryStartY + 36;
+        metrics.forEach((m, idx) => {
+          if (idx > 0 && idx % 3 === 0) {
+            metricX = margin + 16;
+            metricY += 28;
+          }
+          doc.setFontSize(14);
+          doc.setFont('helvetica', 'bold');
+          const c = m.color || [255, 255, 255];
+          doc.setTextColor(c[0], c[1], c[2]);
+          doc.text(String(m.value), metricX, metricY);
+
+          doc.setFontSize(7.5);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(210, 215, 225);
+          doc.text(m.label, metricX, metricY + 13);
+
+          metricX += metricW + 6;
+        });
+
+        y = metricY + 28; // below metrics grid
+
+        // Task Status Table
+        doc.setFontSize(9.5);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(255, 255, 255);
+        doc.text('Task Status & Time Breakdown', margin + 16, y);
+        y += 14;
+
+        const colX = [margin + 16, margin + 140, margin + 240, margin + 330, margin + 420];
+        const colHeaders = ['#', 'Task', 'Trade', 'Status', 'Time'];
+        doc.setFontSize(7.5);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(170, 180, 200);
+        colHeaders.forEach((h, i) => doc.text(h, colX[i], y));
+        y += 8;
+
+        doc.setFontSize(8);
+        doc.setFont('helvetica', 'normal');
+        taskSummary.forEach((t) => {
+          const sCol = statusColor(t.status);
+          doc.setTextColor(230, 235, 245);
+          doc.text(String(t.num), colX[0], y);
+          doc.text(t.title.substring(0, 26), colX[1], y);
+          doc.text(t.trade.substring(0, 14), colX[2], y);
+          doc.setTextColor(sCol[0], sCol[1], sCol[2]);
+          doc.setFont('helvetica', 'bold');
+          doc.text(String(t.status).toUpperCase(), colX[3], y);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(230, 235, 245);
+          doc.text(String(t.time) + ' min', colX[4], y);
+          y += 10; // tightened from 11
+        });
+
+        y += 8;
+
+        // Waiting time detail
+        if (totalWaitMinutes > 0 || (tripAccess && tripAccess.length)) {
+          doc.setFontSize(8.5);
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(190, 200, 220);
+          doc.text('Waiting / Access Time', margin + 16, y);
+          y += 10;
+          doc.setFontSize(8);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(230, 235, 245);
+          doc.text('Total wait time across all trips: ' + String(totalWaitMinutes) + ' min', margin + 26, y);
+          y += 8;
+          if (tripAccess && tripAccess.length) {
+            tripAccess.forEach((trip) => {
+              doc.text('Trip ' + String(trip.tripNumber || 1) + ': ' + String(trip.waitMinutes || 0) + ' min waited', margin + 26, y);
+              y += 8;
+            });
+          }
+          y += 4;
+        }
+
+        // Materials summary
+        if (allMaterials.length > 0) {
+          doc.setFontSize(8.5);
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(190, 200, 220);
+          doc.text('Materials / Supplies Used', margin + 16, y);
+          y += 10;
+          doc.setFontSize(8);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(230, 235, 245);
+          allMaterials.forEach((m) => {
+            doc.text('- ' + m.task + ': ' + m.mat.substring(0, 38), margin + 26, y);
+            y += 8;
+          });
+          y += 4;
+        }
+
+        y += 10;
+
+        // ================= DRIVE FOLDER LINK + SIGN-OFF (kept together) =================
+        const signOffBlockH = (driveFolderPath ? 18 : 0) + 56; // drive folder + divider + sign-off
+        checkPageBreak(signOffBlockH);
+
+        if (driveFolderPath) {
+          doc.setFontSize(8);
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(180, 190, 210);
+          doc.text('Drive Folder:', margin + 16, y);
+          doc.setTextColor(BLUE[0], BLUE[1], BLUE[2]);
+          doc.setFont('helvetica', 'bold');
+          const folderName = driveFolderPath.split('/').pop();
+          doc.text(folderName, margin + 62, y);
+          const folderId = driveFolderPath.split('/').pop();
+          const driveUrl = 'https://drive.google.com/drive/folders/' + folderId;
+          const textWidth = doc.getTextWidth(folderName);
+          doc.link(margin + 62, y - 3, textWidth + 6, 10, { url: driveUrl });
+          y += 18;
+        }
+
+        doc.setDrawColor(GRAY_LINE[0], GRAY_LINE[1], GRAY_LINE[2]);
+        doc.setLineWidth(0.5);
+        doc.line(margin, y, pageWidth - margin, y);
+        y += 14; // increased spacing before sign-off
+
+        doc.setFontSize(9.5);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(255, 255, 255);
+        doc.text('Technician Sign-off', margin + 16, y);
+
+        y += 22;
+        doc.setLineWidth(0.5);
+        doc.line(margin, y, margin + 160, y);
+        doc.setFontSize(8.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(230, 235, 245);
+        doc.text(String(CONFIG.techName || DASH), margin, y + 8);
+        doc.text(fmtDate(now()), margin + 170, y + 8);
+
+        y += 20; // tightened from 22
+
+        // ================= FOOTER (on every page via addPage hook is complex; put on last page) =================
+        const totalPages = doc.internal && typeof doc.internal.getNumberOfPages === 'function' ? doc.internal.getNumberOfPages() : 1;
+        const footerY = pageHeight - 40;
+        doc.setDrawColor(GRAY_LINE[0], GRAY_LINE[1], GRAY_LINE[2]);
+        doc.setLineWidth(0.5);
+        doc.line(margin, footerY, pageWidth - margin, footerY);
+
+        doc.setFontSize(7.5);
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(MUTED[0], MUTED[1], MUTED[2]);
+        doc.text(t('Generated by Task Completion Form - Professional Maintenance Report'), margin, footerY + 14);
+        doc.text(t('Page') + ' ' + currentPage + ' ' + t('of') + ' ' + String(totalPages), pageWidth - margin, footerY + 14, { align: 'right' });
+
+        return doc.output('datauristring');
+      } catch (e) {
+        console.error('PDF generation error:', e);
+        const errMsg = e.message || e.toString() || 'Unknown error';
+        const errEl = document.getElementById('pdfErrorMsg');
+        const errPanel = document.getElementById('pdfError');
+        if (errEl) errEl.textContent = errMsg;
+        if (errEl && errPanel) errPanel.style.display = 'block';
+        return '';
+      }
+    }    async function submitForm() {
+      const btn = document.getElementById('submitBtn');
+      const originalText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = t('Generating PDF…');
+
+      try {
+        const pdfDataUri = await generatePDF();
+        if (!pdfDataUri) throw new Error('PDF generation failed');
+
+        const base64 = pdfDataUri.split(',')[1];
+        const safeProp = (CONFIG.propertyName || 'Job').replace(/[^a-z0-9_-]/gi, '_');
+        const fileName = `Trip ${tripNumber} - ${safeProp} - Unit ${CONFIG.unitNumber || ''}.pdf`;
+
+        const body = {
+          pdfBase64: base64,
+          fileName,
+          chatId: CONFIG.chatId,
+          technician: CONFIG.techName,
+          address: CONFIG.address,
+          unit: CONFIG.unitNumber,
+          property: CONFIG.propertyName,
+          driveFolderPath: driveFolderPath || '',
+          tasks: tasks.map(t => ({ id: t.id, title: t.title, trade: t.trade }))
+        };
+
+        const headers = { 'Content-Type': 'application/json' };
+        if (CONFIG.signature) headers['x-signature'] = CONFIG.signature;
+        if (CONFIG.expiration) headers['x-expiration'] = CONFIG.expiration;
+
+        const res = await fetch(CONFIG.webhookUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body)
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+        btn.textContent = t('Report Sent');
+        btn.classList.add('btn-success');
+        setTimeout(() => {
+          btn.textContent = originalText;
+          btn.classList.remove('btn-success');
+          btn.disabled = false;
+        }, 3000);
+      } catch (e) {
+        console.error('Submit error:', e);
+        btn.textContent = t('Error — Retry');
+        btn.disabled = false;
+        setTimeout(() => { btn.textContent = originalText; }, 3000);
+      }
+    }
+
+    // Voice input using Web Speech API (built into Chrome/Edge, no external deps, low resource usage)
+    const VoiceInput = (() => {
+      let recognition = null;
+      let activeFieldId = null;
+      let activeBtn = null;
+      let isListening = false;
+
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const supported = Boolean(SpeechRecognition);
+
+      if (supported) {
+        recognition = new SpeechRecognition();
+        recognition.continuous = false;
+        recognition.interimResults = false;
+        recognition.lang = currentLang === 'es' ? 'es-ES' : 'en-US';
+
+        recognition.onresult = (event) => {
+          const transcript = event.results[0][0].transcript;
+          const field = document.getElementById(activeFieldId);
+          if (field) {
+            field.value = transcript;
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          stopListening();
+        };
+
+        recognition.onerror = () => { stopListening(); };
+        recognition.onend = () => { isListening = false; updateBtn(); };
+      }
+
+      function updateBtn() {
+        if (!activeBtn) return;
+        if (isListening) {
+          activeBtn.classList.add('listening');
+          activeBtn.textContent = '🔴';
+          activeBtn.disabled = true;
+          activeBtn.setAttribute('aria-label', 'Voice input — listening');
+        } else {
+          activeBtn.classList.remove('listening');
+          activeBtn.textContent = '🎤';
+          activeBtn.disabled = false;
+          activeBtn.setAttribute('aria-label', 'Voice input');
+        }
+      }
+
+      function startListening(btn, fieldId) {
+        if (!supported || !recognition || isListening) return;
+        stopListening();
+        activeFieldId = fieldId;
+        activeBtn = btn;
+        isListening = true;
+        updateBtn();
+        try { recognition.start(); } catch (e) { stopListening(); }
+      }
+
+      function stopListening() {
+        isListening = false;
+        activeFieldId = null;
+        activeBtn = null;
+        if (recognition) {
+          try { recognition.stop(); } catch (e) {}
+        }
+        updateBtn();
+      }
+
+      return { supported, startListening, stopListening };
+    })();
+
+    // Global error handlers — write to loadingProgress so user can see what's stuck
+    window.addEventListener('error', (e) => {
+      const el = document.getElementById('loadingProgress');
+      if (el) el.textContent = 'JS ERROR: ' + (e.message || e) + ' @' + (e.filename || '?') + ':' + (e.lineno || '?');
+      console.error('Uncaught JS error:', e);
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      const el = document.getElementById('loadingProgress');
+      if (el) el.textContent = 'UNHANDLED REJECTION: ' + String(e.reason || e);
+      console.error('Unhandled rejection:', e.reason);
+    });
+
+    try {
+      translateDOM();
+    } catch (e) {
+      console.warn('translateDOM failed:', e);
+    }
+    init().catch(err => {
+      console.error('Fatal initialization error:', err);
+      showLoadingError(err);
+    });
+</script>

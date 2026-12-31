@@ -4083,70 +4083,75 @@
 
     // Voice input using Web Speech API (built into Chrome/Edge, no external deps, low resource usage)
     const VoiceInput = (() => {
-      let recognition = null;
-      let activeFieldId = null;
-      let activeBtn = null;
-      let isListening = false;
+      try {
+        let recognition = null;
+        let activeFieldId = null;
+        let activeBtn = null;
+        let isListening = false;
 
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      const supported = Boolean(SpeechRecognition);
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const supported = Boolean(SpeechRecognition);
 
-      if (supported) {
-        recognition = new SpeechRecognition();
-        recognition.continuous = false;
-        recognition.interimResults = false;
-        recognition.lang = currentLang === 'es' ? 'es-ES' : 'en-US';
+        if (supported) {
+          recognition = new SpeechRecognition();
+          recognition.continuous = false;
+          recognition.interimResults = false;
+          recognition.lang = currentLang === 'es' ? 'es-ES' : 'en-US';
 
-        recognition.onresult = (event) => {
-          const transcript = event.results[0][0].transcript;
-          const field = document.getElementById(activeFieldId);
-          if (field) {
-            field.value = transcript;
-            field.dispatchEvent(new Event('input', { bubbles: true }));
+          recognition.onresult = (event) => {
+            const transcript = event.results[0][0].transcript;
+            const field = document.getElementById(activeFieldId);
+            if (field) {
+              field.value = transcript;
+              field.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            stopListening();
+          };
+
+          recognition.onerror = () => { stopListening(); };
+          recognition.onend = () => { isListening = false; updateBtn(); };
+        }
+
+        function updateBtn() {
+          if (!activeBtn) return;
+          if (isListening) {
+            activeBtn.classList.add('listening');
+            activeBtn.textContent = '🔴';
+            activeBtn.disabled = true;
+            activeBtn.setAttribute('aria-label', 'Voice input — listening');
+          } else {
+            activeBtn.classList.remove('listening');
+            activeBtn.textContent = '🎤';
+            activeBtn.disabled = false;
+            activeBtn.setAttribute('aria-label', 'Voice input');
           }
+        }
+
+        function startListening(btn, fieldId) {
+          if (!supported || !recognition || isListening) return;
           stopListening();
-        };
-
-        recognition.onerror = () => { stopListening(); };
-        recognition.onend = () => { isListening = false; updateBtn(); };
-      }
-
-      function updateBtn() {
-        if (!activeBtn) return;
-        if (isListening) {
-          activeBtn.classList.add('listening');
-          activeBtn.textContent = '🔴';
-          activeBtn.disabled = true;
-          activeBtn.setAttribute('aria-label', 'Voice input — listening');
-        } else {
-          activeBtn.classList.remove('listening');
-          activeBtn.textContent = '🎤';
-          activeBtn.disabled = false;
-          activeBtn.setAttribute('aria-label', 'Voice input');
+          activeFieldId = fieldId;
+          activeBtn = btn;
+          isListening = true;
+          updateBtn();
+          try { recognition.start(); } catch (e) { stopListening(); }
         }
-      }
 
-      function startListening(btn, fieldId) {
-        if (!supported || !recognition || isListening) return;
-        stopListening();
-        activeFieldId = fieldId;
-        activeBtn = btn;
-        isListening = true;
-        updateBtn();
-        try { recognition.start(); } catch (e) { stopListening(); }
-      }
-
-      function stopListening() {
-        isListening = false;
-        activeFieldId = null;
-        activeBtn = null;
-        if (recognition) {
-          try { recognition.stop(); } catch (e) {}
+        function stopListening() {
+          isListening = false;
+          activeFieldId = null;
+          activeBtn = null;
+          if (recognition) {
+            try { recognition.stop(); } catch (e) {}
+          }
+          updateBtn();
         }
-        updateBtn();
-      }
 
-      return { supported, startListening, stopListening };
+        return { supported, startListening, stopListening };
+      } catch (e) {
+        console.warn('VoiceInput init failed:', e);
+        return { supported: false, startListening: () => {}, stopListening: () => {} };
+      }
     })();
 
     // Global error handlers — write to loadingProgress so user can see what's stuck

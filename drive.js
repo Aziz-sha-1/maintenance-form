@@ -457,7 +457,9 @@ async function ensureDriveFolder(property, unit, date, taskIds) {
   try {
     const rootId = await getRootFolderId();
     const tripName = taskIds.length > 0 ? `${taskIds[0]}-Trip1` : 'Trip1';
-    const folderPath = `${property}/Unit ${unit}/${date}/${tripName}`;
+    // Don't double-prefix "Unit " if unit already starts with it
+    const unitName = String(unit).startsWith('Unit ') ? unit : `Unit ${unit}`;
+    const folderPath = `${property}/${unitName}/${date}/${tripName}`;
 
     // Each level is resolved atomically via findOrCreateFolder so concurrent
     // requests for the same path share one createFolder call (no duplicates).
@@ -468,7 +470,6 @@ async function ensureDriveFolder(property, unit, date, taskIds) {
     const propertyFolder = await findOrCreateFolder(parentId, property, pathPrefix);
     parentId = propertyFolder.id; push(property);
 
-    const unitName = `Unit ${unit}`;
     const unitFolder = await findOrCreateFolder(parentId, unitName, pathPrefix);
     parentId = unitFolder.id; push(unitName);
 
