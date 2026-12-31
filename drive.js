@@ -53,9 +53,9 @@ function sanitizeDriveError(raw) {
 
 function extractDriveErrorInfo(e) {
   if (e instanceof DriveError) {
-    return { message: `${e.message} (${sanitizeDriveError(e.body || '')})`, statusCode: e.statusCode, classification: e.classification };
+    return { error: `${e.message} (${sanitizeDriveError(e.body || '')})`, statusCode: e.statusCode, classification: e.classification };
   }
-  return { message: sanitizeDriveError(e.message), statusCode: 502, classification: DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE };
+  return { error: sanitizeDriveError(e.message), statusCode: 502, classification: DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE };
 }
 
 let accessToken = null;
