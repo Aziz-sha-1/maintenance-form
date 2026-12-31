@@ -2966,7 +2966,7 @@
         if (!hasUserIssueMedia) missing.push('Before Photos (Your Photos)');
         
         // H13: Validate work media (after photos) when status is Completed
-        if (status === 'Completed') {
+        if (status === 'completed') {
           const hasWorkMedia = ts.workMedia.some(m => m.file || m.dataUrl || m.driveFileId);
           if (!hasWorkMedia) missing.push('After Photos (Work Photos)');
         }
