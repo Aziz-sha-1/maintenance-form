@@ -1971,6 +1971,7 @@
 
       sendStatus('unit_photo', { address: CONFIG.address, unit: CONFIG.unitNumber });
       renderTasks();
+      checkTaskTimersEnabled();
       checkSubmitReady();
       await saveState();
     }
@@ -2005,6 +2006,7 @@
       document.getElementById('unitPhotoUpload').classList.remove('has-media');
       document.getElementById('unitPhotoHint').textContent = t('All task timers locked until unit photo is captured and access gained');
       renderTasks();
+      checkTaskTimersEnabled();
       checkSubmitReady();
       await saveState();
     }
@@ -2476,9 +2478,9 @@
                 </svg>
               </div>
               <div class="collapsible-content">
-                <div class="timer ${!hasAccess ? 'locked' : ''}" id="timer-container-${task.id}">
-                                  <span class="timer-display" id="timer-${task.id}">00:00</span>
-                                  <button class="timer-btn start" type="button" id="btn-start-${task.id}" onclick="startTimer('${task.id}')" ${!hasAccess ? 'disabled' : ''}>${t('Start')}</button>
+                <div class="timer ${!unitPhotoReady || !hasAccess ? 'locked' : ''}" id="timer-container-${task.id}">
+                  <span class="timer-display" id="timer-${task.id}">00:00</span>
+                  <button class="timer-btn start" type="button" id="btn-start-${task.id}" onclick="startTimer('${task.id}')" ${!unitPhotoReady || !hasAccess ? 'disabled' : ''}>${t('Start')}</button>
                   <button class="timer-btn stop" type="button" id="btn-stop-${task.id}" onclick="stopTimer('${task.id}')">${t('Stop')}</button>
                   <span class="active-task-indicator" id="active-indicator-${task.id}">● ACTIVE</span>
                 </div>
@@ -2867,6 +2869,15 @@
     function checkTaskReady(taskId, silent = false) {
       const missing = getMissingFields(taskId);
       return missing.length === 0;
+    }
+
+    function checkTaskTimersEnabled() {
+      // Timers enabled only if: unit photo exists AND at least one trip has access gained
+      const hasAccess = (typeof tripAccess !== 'undefined' && tripAccess.length)
+        ? tripAccess.some(t => t.entryTime)
+        : true;
+      renderTasks(); // Re-render to update timer button states
+      checkSubmitReady();
     }
 
     function checkSubmitReady() {
