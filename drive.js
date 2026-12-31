@@ -53,7 +53,7 @@ function sanitizeDriveError(raw) {
 
 function extractDriveErrorInfo(e) {
   if (e instanceof DriveError) {
-    return { message: e.message, statusCode: e.statusCode, classification: e.classification };
+    return { message: `${e.message} (${sanitizeDriveError(e.body || '')})`, statusCode: e.statusCode, classification: e.classification };
   }
   return { message: sanitizeDriveError(e.message), statusCode: 502, classification: DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE };
 }
@@ -217,37 +217,16 @@ async function driveRequestOnce(method, pathUrl, body, contentType, queryParams,
       res.on('end', () => {
         if (res.statusCode === 200) {
           resolve({ statusCode: res.statusCode, headers: res.headers, body: data });
-        } else if (res.statusCode === 401) {
-          // Token expired/revoked - caller clears the cache and retries once
-          const err = new DriveError(
-            'Drive API returned 401',
-            502,
-            DRIVE_ERROR_CLASSIFICATION.OAUTH_REFRESH_FAILURE
-          );
-          err.kind = 'drive-401';
-          reject(err);
-        } else if (res.statusCode >= 500 || res.statusCode === 429) {
-          // Retryable server error or rate limit
+        } else if (res.statusCode >= 400) {
           const err = new DriveError(
             `Drive API request failed: HTTP ${res.statusCode}`,
             502,
-            DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE
+            res.statusCode === 401 ? DRIVE_ERROR_CLASSIFICATION.OAUTH_REFRESH_FAILURE : DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE
           );
-          err.kind = 'drive-retryable';
+          err.kind = res.statusCode === 429 || res.statusCode >= 500 ? 'drive-retryable' : 'drive-fatal';
           err.statusCode = res.statusCode;
+          err.body = data;
           reject(err);
-        } else if (res.statusCode === 403 || res.statusCode === 404) {
-          reject(new DriveError(
-            `Drive API request failed: HTTP ${res.statusCode}`,
-            502,
-            DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE
-          ));
-        } else {
-          reject(new DriveError(
-            `Drive API request failed: HTTP ${res.statusCode}`,
-            502,
-            DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE
-          ));
         }
       });
     });
