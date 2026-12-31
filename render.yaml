@@ -3,7 +3,7 @@ services:
     name: maintenance-form
     env: node
     repo: https://github.com/Aziz-sha-1/maintenance-form
-    branch: main
+    branch: fix-bugs
     rootDir: .
     buildCommand: npm install
     startCommand: node webhook_server.js
