@@ -546,6 +546,14 @@ function requireApiKey(req, res, next) {
   if (req.session) return next();
   if (API_KEY && req.get('x-api-key') === API_KEY) return next();
   if (SIGNING_SECRET && req.get('x-api-key') === SIGNING_SECRET) return next();
+  // Allow if a valid signed token for the requested taskId is provided in body or header
+  const token = req.body?.token || req.get('authorization')?.replace('Bearer ', '');
+  if (token) {
+    const payload = verifySignedToken(token);
+    if (payload && (!req.body?.taskId || String(payload.taskId) === String(req.body.taskId))) {
+      return next();
+    }
+  }
   if (verifySignedRequest(req)) return next();
   return jsonError(res, 401, 'Unauthorized');
 }
