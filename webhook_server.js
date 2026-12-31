@@ -14,7 +14,7 @@ const MAX_JSON = process.env.MAX_JSON || '25mb';
 const ROOT = __dirname;
 const TEMP_DIR = path.join(ROOT, 'temp_uploads');
 const QUEUE_DIR = path.join(ROOT, 'pdf_queue');
-const ALLOWED_ORIGINS = new Set((process.env.ALLOWED_ORIGINS || 'http://localhost:3001,http://127.0.0.1:3001,http://localhost:3002,https://fragrance-purchase-yearling.ngrok-free.dev').split(',').map(s => s.trim()).filter(Boolean));
+const ALLOWED_ORIGINS = new Set((process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean));
 const API_KEY = process.env.WEBHOOK_API_KEY || '';
 const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY || '';
 
@@ -48,7 +48,7 @@ const TASK_DATA_FILE = path.join(__dirname, 'task_data_store.json');
 function saveTaskDataStore() {
   try {
     const obj = Object.fromEntries(taskDataStore.entries());
-    fs.writeFileSync(TASK_DATA_FILE, JSON.stringify(obj, null, 2), 'utf8');
+    atomicWrite(TASK_DATA_FILE, JSON.stringify(obj, null, 2));
   } catch (e) {
     console.error('Failed to save task data store:', e);
   }
@@ -595,7 +595,18 @@ function createApp(dependencies = {}) {
   // lockbox info), notes_and_rules.md (secrets), source files, and .bak files
   // must never be reachable over HTTP.
   app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
-  app.use(express.static(path.join(__dirname)));
+  
+const whitelist = ['index.html', 'js', 'css', 'images', 'favicon.ico', 'manifest.json', 'api', 'health', 'server-time'];
+app.use((req, res, next) => {
+  const file = req.path.split('/')[1];
+  if (req.path === '/' || whitelist.includes(file)) {
+    next();
+  } else {
+    res.status(403).send('Access Denied');
+  }
+});
+app.use(express.static(path.join(__dirname)));
+
   app.use('/js', express.static(path.join(__dirname, 'js')));
 
   // CORS
@@ -607,6 +618,21 @@ function createApp(dependencies = {}) {
     res.set('Access-Control-Allow-Headers', 'Content-Type,X-API-Key,X-CSRF-Token');
     res.set('Access-Control-Allow-Credentials', 'true');
     if (req.method === 'OPTIONS') return res.sendStatus(origin && ALLOWED_ORIGINS.has(origin) ? 204 : 403);
+    next();
+  });
+
+  // M3: Security headers
+  app.use((req, res, next) => {
+    // CSP: restrict scripts/styles to self, allow inline styles for dynamic theming
+    res.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://www.googleapis.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('X-Frame-Options', 'DENY');
+    res.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    // HSTS only in production (Render sets NODE_ENV=production)
+    if (process.env.NODE_ENV === 'production') {
+      res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+    }
     next();
   });
 
@@ -862,6 +888,10 @@ function createApp(dependencies = {}) {
       const folderPath = safeFolderPath(req.body?.folderPath);
       const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
       if (!valid) throw new Error('Invalid folder path');
+      // H5: Server-side check ensuring folder path matches the session's assigned taskId
+      if (!folderPath.includes(String(req.session.taskId))) {
+        return jsonError(res, 403, 'Folder path does not match session task ID');
+      }
       const result = await readSharedState(folderPath);
       if (!result.success) {
         // "shared state not found" is normal for a new form — return 200, not 502
@@ -883,6 +913,10 @@ function createApp(dependencies = {}) {
       const folderPath = safeFolderPath(req.body?.folderPath);
       const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
       if (!valid) throw new Error('Invalid folder path');
+      // H5: Server-side check ensuring folder path matches the session's assigned taskId
+      if (!folderPath.includes(String(req.session.taskId))) {
+        return jsonError(res, 403, 'Folder path does not match session task ID');
+      }
       const state = req.body?.state;
       if (!state || typeof state !== 'object' || !state.savedAt || !state.taskStates || JSON.stringify(state).length > 2 * 1024 * 1024) throw new Error('Invalid shared state');
       const result = await writeSharedState(folderPath, state, req.body?.expectedModifiedTime);
@@ -910,12 +944,21 @@ function createApp(dependencies = {}) {
       if (taskIds.length && !taskIds.includes(req.session.taskId)) {
         return jsonError(res, 403, 'Task access denied: PDF submission for unauthorized task');
       }
+      // H15: Validate driveFolderPath to prevent arbitrary Drive root access
+      let driveFolderPath = '';
+      if (body.driveFolderPath) {
+        try {
+          driveFolderPath = safeFolderPath(body.driveFolderPath);
+        } catch (e) {
+          return jsonError(res, 400, 'Invalid driveFolderPath');
+        }
+      }
       const filePath = path.join(QUEUE_DIR, fileName);
       ensureDir(QUEUE_DIR);
       const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
       fs.writeFileSync(tempPath, buffer, { mode: 0o600 });
       fs.renameSync(tempPath, filePath);
-      const driveResult = await uploadFileToDrive(filePath, fileName, body.driveFolderPath || '');
+      const driveResult = await uploadFileToDrive(filePath, fileName, driveFolderPath);
       if (!driveResult.success) {
         const classified = classifyDriveError(new Error(driveResult.error));
         return res.status(502).json({ success: false, message: 'PDF staged but Drive upload failed', error: classified.message, classification: classified.classification });

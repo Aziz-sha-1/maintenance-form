@@ -754,9 +754,31 @@
         await writeSharedStateSnapshot();
       }
     }
+    
+    // H11: Synchronous save for beforeunload - only localStorage (non-blocking, guaranteed)
+    function saveStateSync() {
+      try {
+        const state = {
+          taskStates: taskStates,
+          unitPhoto: unitPhoto,
+          tripAccess: tripAccess,
+          driveFolderPath: driveFolderPath,
+          driveFolderId: driveFolderId,
+          tripNumber: tripNumber,
+          sessionId: sessionId,
+          taskId: taskId,
+          csrfToken: readCookie(CSRF_COOKIE_NAME),
+          timestamp: Date.now(),
+          version: 2
+        };
+        localStorage.setItem('mf_form_state', JSON.stringify(state));
+      } catch (e) {
+        console.warn('saveStateSync failed:', e);
+      }
+    }
 
-    // Flush pending debounced save on page unload
-    window.addEventListener('beforeunload', async (e) => { await flushSaveState(); });
+    // Flush pending debounced save on page unload - synchronous only
+    window.addEventListener('beforeunload', (e) => { saveStateSync(); });
 
     // Diagnostic panel
     let diagnosticCount = 0;
@@ -812,6 +834,9 @@
       const opts = { ...options, credentials: 'include' };
       const csrfToken = readCookie(CSRF_COOKIE_NAME);
       if (csrfToken) opts.headers = { ...opts.headers, 'x-csrf-token': csrfToken };
+      // H1: Include x-api-key when configured (server-to-server task-data endpoints)
+      const apiKey = window.MF_API_KEY || '';
+      if (apiKey) opts.headers = { ...opts.headers, 'x-api-key': apiKey };
       return opts;
     }
 
@@ -847,13 +872,13 @@
         }
         // Persist token so subsequent visits (without ?token= URL param) can re-establish session
         try { localStorage.setItem('mf_signed_token', token); } catch {}
-        // Keep token in URL for session persistence & debugging if needed
-        // const cleanParams = new URLSearchParams(window.location.search);
-        // cleanParams.delete('token');
-        // cleanParams.delete('sig');
-        // cleanParams.delete('exp');
-        // const cleanUrl = window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : '');
-        // window.history.replaceState({}, document.title, cleanUrl);
+        // C2: Remove token from URL after exchange to prevent leakage in history/Referer
+        const cleanParams = new URLSearchParams(window.location.search);
+        cleanParams.delete('token');
+        cleanParams.delete('sig');
+        cleanParams.delete('exp');
+        const cleanUrl = window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : '');
+        window.history.replaceState({}, document.title, cleanUrl);
         return true;
       } catch (e) {
         console.error('Signed token exchange failed:', e.message);
@@ -1095,10 +1120,6 @@
         try { await loadJsPDF(); } catch (e) { console.warn('PDF library unavailable: ' + e.message); }
         showProgress('Step 8: Setup complete, hiding loading screen...');
 
-        window.addEventListener('beforeunload', async () => {
-          await flushSave();
-          if (!IS_OFFLINE) flushUploadQueue();
-        });
         document.addEventListener('visibilitychange', () => {
           if (!document.hidden && !IS_OFFLINE) flushUploadQueue();
         });
@@ -1214,7 +1235,19 @@
             });
             sharedStateSavedAt = Math.max(sharedStateSavedAt, Date.parse(savedAt));
           } else {
-            try { localStorage.setItem(FORM_STATE_KEY, data); } catch (e) { console.warn('localStorage save failed:', e); }
+            try {
+              // H12: Strip bulky base64 dataUrl / thumbDataUrl from localStorage fallback snapshots
+              const lightState = JSON.parse(JSON.stringify(state));
+              if (lightState.unitPhoto) { delete lightState.unitPhoto.dataUrl; delete lightState.unitPhoto.thumbDataUrl; }
+              if (lightState.uploadQueue) lightState.uploadQueue.forEach(item => { delete item.dataUrl; });
+              if (lightState.taskStates) {
+                Object.values(lightState.taskStates).forEach(ts => {
+                  if (ts.issueMedia) ts.issueMedia.forEach(m => { delete m.dataUrl; delete m.thumbDataUrl; });
+                  if (ts.workMedia) ts.workMedia.forEach(m => { delete m.dataUrl; delete m.thumbDataUrl; });
+                });
+              }
+              localStorage.setItem(FORM_STATE_KEY, JSON.stringify(lightState));
+            } catch (e) { console.warn('localStorage save failed:', e); }
           }
         } catch (e) {
           console.error('saveState persistence failed:', e);
@@ -1918,7 +1951,9 @@
         preview.alt = '';
       } else {
         preview.style.display = 'block';
-        preview.src = driveOriginalUrls.get(key) || media.dataUrl || (media.file ? URL.createObjectURL(media.file) : '');
+        if (currentPreviewUrl) URL.revokeObjectURL(currentPreviewUrl);
+    currentPreviewUrl = URL.createObjectURL(media.file);
+    preview.src = currentPreviewUrl;
         preview.alt = 'Enlarged photo preview';
       }
       updatePreviewCounter(counter);
@@ -2929,6 +2964,12 @@
         if (!hasStatus) missing.push('Status');
         if (!hasIssueDesc) missing.push('Issue Description');
         if (!hasUserIssueMedia) missing.push('Before Photos (Your Photos)');
+        
+        // H13: Validate work media (after photos) when status is Completed
+        if (status === 'Completed') {
+          const hasWorkMedia = ts.workMedia.some(m => m.file || m.dataUrl || m.driveFileId);
+          if (!hasWorkMedia) missing.push('After Photos (Work Photos)');
+        }
       }
       // If any trip has no-access outcome, no task fields are required
       return missing;
@@ -3085,12 +3126,20 @@
           }
           // Read CSRF cookie AFTER exchangeSignedToken so we send the fresh token
           const csrfToken = readCookie(CSRF_COOKIE_NAME);
+          
+          // H14: Add upload timeout and cancellation support
+          const uploadController = new AbortController();
+          const uploadTimeoutMs = 120000; // 2 minute timeout per batch
+          const timeoutId = setTimeout(() => uploadController.abort(), uploadTimeoutMs);
+          
           const res = await fetch(CONFIG.syncUrl, {
             method: 'POST',
             credentials: 'include',
             body: formData,
-            headers: csrfToken ? { 'x-csrf-token': csrfToken } : {}
+            headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
+            signal: uploadController.signal
           });
+          clearTimeout(timeoutId);
           const bodyText = await res.text();
           try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
           if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
