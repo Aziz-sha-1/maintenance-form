@@ -39,7 +39,7 @@ function getSigningSecret() {
 const SESSION_COOKIE_NAME = 'mf_session';
 const CSRF_COOKIE_NAME = 'mf_csrf';
 const SESSION_TTL_MS = 10 * 60 * 60 * 1000;   // 10 hours — bounded workday lifetime
-const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;         // 24 hours — signed link lifetime
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;     // 30 days — signed link lifetime
 const ISSUER = 'hermes-maintenance-form';
 const AUDIENCE = 'maintenance-form';
 
@@ -273,11 +273,11 @@ function buildSignedTokenPayload(claims) {
     iat: claims.iat || nowMs(),
     iss: ISSUER,
     jti: claims.jti || crypto.randomUUID(),
-    propertyId: claims.propertyId,
-    taskId: claims.taskId,
-    techId: claims.techId
+    propertyId: String(claims.propertyId),
+    taskId: String(claims.taskId),
+    techId: String(claims.techId)
   };
-  return canonicalJson(payload);
+  return JSON.stringify(payload);
 }
 
 function signToken(headerB64, payloadB64) {
@@ -286,7 +286,7 @@ function signToken(headerB64, payloadB64) {
 }
 
 function generateSignedToken(claims) {
-  const header = canonicalJson({ alg: 'HS256', typ: 'JWT' });
+  const header = JSON.stringify({ alg: 'HS256', typ: 'JWT' });
   const payload = buildSignedTokenPayload(claims);
   const headerB64 = base64urlEncode(header);
   const payloadB64 = base64urlEncode(payload);
