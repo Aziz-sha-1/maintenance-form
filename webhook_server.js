@@ -896,7 +896,7 @@ app.use(express.static(path.join(__dirname)));
     try {
       const folderPath = safeFolderPath(req.body?.folderPath);
       const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
-      if (!valid) throw new Error('Invalid folder path');
+      if (!valid) return jsonError(res, 400, 'Invalid folder path');
       // H5: Server-side check ensuring folder path matches the session's assigned taskId
       if (!folderPath.includes(String(req.session.taskId))) {
         return jsonError(res, 403, 'Folder path does not match session task ID');
@@ -921,7 +921,7 @@ app.use(express.static(path.join(__dirname)));
     try {
       const folderPath = safeFolderPath(req.body?.folderPath);
       const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
-      if (!valid) throw new Error('Invalid folder path');
+      if (!valid) return jsonError(res, 400, 'Invalid folder path');
       // H5: Server-side check ensuring folder path matches the session's assigned taskId
       if (!folderPath.includes(String(req.session.taskId))) {
         return jsonError(res, 403, 'Folder path does not match session task ID');
