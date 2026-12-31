@@ -1059,12 +1059,7 @@
             new Promise((_, reject) => setTimeout(() => reject(new Error('loadState timeout')), 5000))
           ]);
         } catch (e) {
-          const msg = e.message || String(e);
-          if (msg.includes('IndexedDB') || msg.includes('storage') || msg.includes('quota') || msg.includes('blocked')) {
-            showLoadingError('Browser storage is blocked (Incognito, strict privacy, or cookies disabled). Please open in a normal tab or enable storage for this site.');
-            return;
-          }
-          console.warn('Could not load saved state, starting fresh:', msg);
+          console.warn('Could not load saved state, starting fresh:', e.message);
           hadSavedState = false;
         }
         showProgress('Step 3: Populating fields...');
