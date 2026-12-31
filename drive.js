@@ -93,7 +93,7 @@ function request(options, body) {
       });
     });
     req.on('error', reject);
-    req.setTimeout(30000, () => { req.destroy(new Error('Request timeout')); });
+    req.setTimeout(60000, () => { req.destroy(new Error('Request timeout')); });
     if (body) req.write(body);
     req.end();
   });
@@ -178,9 +178,9 @@ function escapeDriveQueryValue(value) {
 }
 
 // ---- Retry/backoff configuration ----
-const MAX_RETRIES = 3;
-const BASE_DELAY_MS = 500;
-const MAX_DELAY_MS = 8000;
+const MAX_RETRIES = 5;
+const BASE_DELAY_MS = 1000;
+const MAX_DELAY_MS = 30000;
 
 async function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));

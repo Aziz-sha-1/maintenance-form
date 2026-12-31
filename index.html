@@ -265,11 +265,13 @@
         <div class="card-title">📸 ${t('Unit Arrival Photo')} <span class="required-badge">*</span></div>
       </div>
       <div class="field">
-        <label>${t('Unit Number Photo')} <span style="font-weight:normal;color:#6b7280;">(Camera only)</span></label>
+        <label>${t('Unit Number Photo')} <span style="font-weight:normal;color:#6b7280;">${t('(Camera or file upload)')}</span></label>
         <div class="photo-upload required-camera" id="unitPhotoUpload" onclick="openCameraCapture()">
           <span class="camera-badge">${t('CAMERA')}</span>
           <div class="upload-text" id="unitPhotoText">${t('Tap to take unit number photo')}</div>
         </div>
+        <input type="file" id="unitPhotoFileInput" accept="image/*" capture="environment" style="display:none" onchange="handleUnitPhotoFileUpload(event)">
+        <button class="btn secondary" type="button" onclick="document.getElementById('unitPhotoFileInput').click()" style="margin-top:8px;width:auto">${t('Or upload photo')}</button>
         <div class="media-grid" id="unitPhotoPreview"></div>
         <div class="locked-hint" id="unitPhotoHint">${t('All task timers locked until unit photo is captured')}</div>
       </div>
@@ -583,6 +585,8 @@
       'Tap to take unit number photo': 'Toca para tomar foto del número de unidad',
       'All task timers locked until unit photo is captured and access gained': 'Todos los temporizadores de tareas están bloqueados hasta capturar la foto de la unidad y obtener acceso',
       'Take unit photo to enable submission': 'Tome la foto de la unidad para habilitar el envío',
+      '(Camera or file upload)': '(Cámara o cargar archivo)',
+      'Or upload photo': 'O cargar foto',
       'Gain access (click Got Access) or record no-access outcome for all trips': 'Obtenga acceso (haga clic en Acceso Obtenido) o registre el resultado de no acceso para todos los viajes',
       'Complete access log for all trips (entry time + tenant status)': 'Complete el registro de acceso para todos los viajes (hora de entrada + estado del inquilino)',
       'All tasks complete — ready to submit': 'Todas las tareas completas — listo para enviar',
@@ -1965,6 +1969,47 @@
       renderTasks();
       checkSubmitReady();
       await saveState();
+    }
+
+    async function handleUnitPhotoFileUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const compressedFile = await compressImageForUpload(file);
+      const thumbDataUrl = await createThumbnail(compressedFile, CONFIG.thumbMaxSize, CONFIG.thumbQuality);
+      const dataUrl = await fileToDataUrl(compressedFile);
+      const tempId = 'unit-' + Date.now();
+      unitPhoto = { file: compressedFile, dataUrl, thumbDataUrl, syncStatus: 'pending', tempId };
+      queueUpload(compressedFile, null, 'unit', { tempId, fileName: compressedFile.name, fileType: compressedFile.type, dataUrl });
+      renderUnitPhotoPreview();
+      document.getElementById('unitPhotoText').textContent = t('Unit photo captured ✓');
+      document.getElementById('unitPhotoUpload').classList.add('has-media');
+      document.getElementById('unitPhotoHint').textContent = t('Unit photo captured — task timers enabled');
+
+      // Auto-create Trip 1 access log and START TIMER immediately
+      if (!tripAccess.length) {
+        const now = new Date().toISOString();
+        tripAccess.push({
+          tripNumber: 1,
+          waitStart: now,
+          entryTime: null,
+          waitMinutes: 0,
+          tenantStatus: null,
+          taskTitle: tasks[0]?.title || ''
+        });
+        activeWaitTripIndex = 0;
+        startWaitTimer(0);
+        document.getElementById('accessLogCard').style.display = 'block';
+        renderAccessLog();
+        scheduleSaveState();
+        sendStatus('awaiting_access', { address: CONFIG.address, unit: CONFIG.unitNumber, tripNumber: 1 });
+      }
+
+      sendStatus('unit_photo', { address: CONFIG.address, unit: CONFIG.unitNumber });
+      renderTasks();
+      checkSubmitReady();
+      await saveState();
+      // Clear the file input so the same file can be selected again if needed
+      event.target.value = '';
     }
 
     function renderUnitPhotoPreview() {
