@@ -615,7 +615,7 @@ async function findStateFile(folderPath) {
   if (!folderId) return null;
   const res = await driveRequest('GET', 'files', null, null, {
     q: `name='shared-state.json' and '${folderId}' in parents and trashed=false`,
-    fields: 'files(id, name, modifiedTime, etag)',
+    fields: 'files(id, name, modifiedTime)',
     spaces: 'drive',
   });
   if (res.statusCode !== 200) return null;
