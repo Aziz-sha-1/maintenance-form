@@ -192,7 +192,7 @@ async function driveRequestOnce(method, pathUrl, body, contentType, queryParams,
   const options = {
     hostname: 'www.googleapis.com',
     port: 443,
-    path: pathUrl.startsWith('/upload/') ? pathUrl.replace('/drive/v3/', '/') : `/drive/v3/${pathUrl}${qs}`,
+    path: pathUrl.startsWith('/upload/drive/v3/') ? pathUrl : (pathUrl.startsWith('/') ? `/drive/v3${pathUrl}${qs}` : `/drive/v3/${pathUrl}${qs}`),
     method,
     headers: {
       'Authorization': `Bearer ${token}`,
