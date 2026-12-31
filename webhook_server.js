@@ -907,8 +907,8 @@ app.use(express.static(path.join(__dirname)));
         if (result.notFound || (result.error && result.error.includes('folder not found'))) {
           return res.json({ success: true, found: false, state: null });
         }
-        const classified = classifyDriveError(new Error(result.error));
-        return res.status(502).json({ success: false, error: classified.message, classification: classified.classification });
+        // DEBUG: return raw error to trace "Error" message
+        return res.status(502).json({ success: false, error: `DEBUG: ${result.error}`, classification: 'drive_api_failure' });
       }
       res.json(result);
     } catch (e) {
