@@ -903,8 +903,8 @@ app.use(express.static(path.join(__dirname)));
       }
       const result = await readSharedState(folderPath);
       if (!result.success) {
-        // "shared state not found" is normal for a new form — return 200, not 502
-        if (result.notFound) {
+        // "shared state not found" or "folder not found" is normal for a new form — return 200, not 502
+        if (result.notFound || (result.error && result.error.includes('folder not found'))) {
           return res.json({ success: true, found: false, state: null });
         }
         const classified = classifyDriveError(new Error(result.error));
