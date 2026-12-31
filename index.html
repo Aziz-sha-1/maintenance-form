@@ -880,10 +880,9 @@
     // token exchange. Requires a valid session cookie (set by exchangeSignedToken).
     async function fetchTaskData() {
       try {
-        const res = await fetch('/api/task-data', {
+        const res = await fetchWithReauth('/api/task-data', {
           method: 'GET',
-          credentials: 'include',
-          headers: getProtectedRequestOptions().headers || {}
+          credentials: 'include'
         });
         if (!res.ok) {
           if (res.status === 404) {
@@ -1318,7 +1317,7 @@
       if (IS_OFFLINE || !driveFolderPath) { console.warn('[Drive Restore] Skipped: IS_OFFLINE:', IS_OFFLINE, 'driveFolderPath:', driveFolderPath); return { success: false, reason: 'unavailable' }; }
       try {
         const requestBody = { folderPath: driveFolderPath };
-        const res = await fetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) }));
+        const res = await fetchWithReauth('/api/form-state/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(requestBody) });
         console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
         if (!res.ok) {
           const bodyText = await res.text().catch(() => '');
@@ -1781,10 +1780,9 @@
     async function ensureOriginalMedia(media) {
       const key = media?.tempId || media?.driveFileId;
       if (!media || !key || !media.driveFileId || !imageLike(media) || driveOriginalUrls.has(key)) return;
-      const headers = { 'Content-Type': 'application/json' };
-      const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-image.jpg' }) }));
-      if (!response.ok) throw new Error(`Media download returned HTTP ${response.status}`);
-      const blob = await response.blob();
+      const res = await fetchWithReauth(CONFIG.mediaDownloadUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-image.jpg' }) });
+      if (!res.ok) throw new Error(`Media download returned HTTP ${res.status}`);
+      const blob = await res.blob();
       if (!blob.type.startsWith('image/')) throw new Error(`Drive returned non-image content (${blob.type || 'unknown type'})`);
       driveOriginalUrls.set(key, URL.createObjectURL(blob));
     }
