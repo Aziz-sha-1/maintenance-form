@@ -310,7 +310,7 @@ async function findFolderByName(parentId, name) {
     fields: 'files(id, name)',
     spaces: 'drive',
   });
-  if (res.statusCode !== 200) throw new Error(`Folder search failed: ${res.statusCode} ${res.body}`);
+  if (res.statusCode !== 200) return null;
   const files = JSON.parse(res.body).files || [];
   return files[0] || null;
 }
