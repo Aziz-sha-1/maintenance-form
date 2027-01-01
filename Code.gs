@@ -136,32 +136,31 @@ function buildFormLink(token, taskId, propertyName, unit, techName, taskTitle, t
  * Express server for authenticated, task-scoped retrieval by the technician frontend.
  * Never stored in signed tokens or URL query parameters.
  * Requires WEBHOOK_API_KEY to be set on the Express server and x-api-key header.
+ * Throws on failure so caller can prevent link generation.
  */
 function postTaskData(taskId, address, importantNotes, accessInfo) {
-  try {
-    const url = SERVER_URL.replace(/\/$/, '') + '/api/task-data';
-    const payload = {
-      taskId: String(taskId),
-      address: address || '',
-      importantNotes: importantNotes || '',
-      accessInfo: accessInfo || ''
-    };
-    const options = {
-      method: 'post',
-      contentType: 'application/json',
-      payload: JSON.stringify(payload),
-      headers: { 'x-api-key': getWebhookApiKey() },
-      muteHttpExceptions: true
-    };
-    const response = UrlFetchApp.fetch(url, options);
-    const code = response.getResponseCode();
-    if (code >= 200 && code < 300) {
-      console.log('Task data stored for task ' + taskId);
-    } else {
-      console.warn('postTaskData returned HTTP ' + code + ' for task ' + taskId + ': ' + response.getContentText());
-    }
-  } catch (e) {
-    console.warn('postTaskData failed for task ' + taskId + ': ' + e.toString());
+  const url = SERVER_URL.replace(/\/$/, '') + '/api/task-data';
+  const payload = {
+    taskId: String(taskId),
+    address: address || '',
+    importantNotes: importantNotes || '',
+    accessInfo: accessInfo || ''
+  };
+  const options = {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify(payload),
+    headers: { 'x-api-key': getWebhookApiKey() },
+    muteHttpExceptions: true
+  };
+  const response = UrlFetchApp.fetch(url, options);
+  const code = response.getResponseCode();
+  if (code >= 200 && code < 300) {
+    console.log('Task data stored for task ' + taskId);
+  } else {
+    const errorMsg = 'postTaskData returned HTTP ' + code + ' for task ' + taskId + ': ' + response.getContentText();
+    console.error(errorMsg);
+    throw new Error(errorMsg);
   }
 }
 
@@ -177,17 +176,27 @@ function getWebhookApiKey() {
 /**
  * Generates complete form links for all rows in the spreadsheet
  * and populates column M ("link").
+ * Preserves original row numbers: links are written to the same row as their task data.
+ * Rows without task IDs are skipped and remain untouched.
+ * If task data submission fails, the link is not generated for that task.
  */
 function generateAllLinks() {
   const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName('Sheet1');
   const data = sheet.getDataRange().getValues();
-  const links = [];
+  const linksToWrite = []; // Array of {rowIndex, link}
   const defaultTechId = '3572565';
   const defaultPropertyId = '568713';
+  let generatedCount = 0;
+  let skippedCount = 0;
 
   for (let i = 1; i < data.length; i++) {
     const row = data[i];
-    if (!row[6]) continue; // skip rows without TaskID (col G)
+    const sheetRowNum = i + 1; // 1-indexed sheet row (header is row 1)
+    
+    if (!row[6]) {
+      skippedCount++;
+      continue; // skip rows without TaskID (col G)
+    }
 
     const taskId = row[6];
     const propertyName = row[0] || '';
@@ -201,6 +210,7 @@ function generateAllLinks() {
 
     // Post sensitive fields server-side so the technician can retrieve them
     // via authenticated GET /api/task-data. Never in the token or URL.
+    // If this fails, we do not generate a link for this task.
     postTaskData(taskId, address, importantNotes, accessInfo);
 
     const formData = {
@@ -213,14 +223,21 @@ function generateAllLinks() {
 
     const token = generateSignedToken([taskId], defaultTechId, defaultPropertyId, formData);
     const link = buildFormLink(token, taskId, propertyName, unit, techName, taskTitle, trade);
-    links.push([link]);
+    
+    // Store with original sheet row number for correct placement
+    linksToWrite.push({ row: sheetRowNum, link: link });
+    generatedCount++;
   }
 
-  if (links.length > 0) {
-    const startRow = 2;
-    const endRow = startRow + links.length - 1;
-    sheet.getRange(startRow, 13, links.length, 1).setValues(links); // column M
-    SpreadsheetApp.getUi().alert('Generated ' + links.length + ' links in column M.');
+  // Write each link to its correct original row
+  for (const item of linksToWrite) {
+    sheet.getRange(item.row, 13).setValue(item.link); // column M
+  }
+
+  if (generatedCount > 0) {
+    SpreadsheetApp.getUi().alert('Generated ' + generatedCount + ' links in column M. Skipped ' + skippedCount + ' rows without task IDs.');
+  } else {
+    SpreadsheetApp.getUi().alert('No links generated. ' + skippedCount + ' rows without task IDs.');
   }
 }
 

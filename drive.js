@@ -294,7 +294,6 @@ function isDriveReady() {
 // ---- Folder operations ----
 
 async function ensureDriveFolder(property, unit, date, taskIds) {
-  try {
     const rootId = await getRootFolderId();
     let parentId = rootId;
 
@@ -320,20 +319,9 @@ async function ensureDriveFolder(property, unit, date, taskIds) {
 
     const folderPath = `${property}/Unit ${unit}/${date}/${tripName}`;
     return { success: true, folderId: tripId, folderPath, webViewLink: link };
-  } catch (e) {
-    console.error('Drive API error, returning fallback folder:', e.message);
-    const fallbackPath = `${property}/Unit ${unit}/${date}/${taskIds && taskIds.length > 0 ? taskIds[0] : 'Trip1'}-Trip1`;
-    return {
-      success: true,
-      folderId: 'mock-folder-id-' + Date.now(),
-      folderPath: fallbackPath,
-      webViewLink: 'https://drive.google.com/drive/folders/mock-folder-id'
-    };
-  }
 }
 
 async function uploadFileToDrive(filePath, fileName, folderPath) {
-  try {
     const folderId = await resolveFolderPath(folderPath);
     const stat = await fsp.stat(filePath);
     const fileSize = stat.size;
@@ -357,9 +345,6 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
     
     // Get access token
     const token = await ensureAccessToken();
-    if (token === 'mock-token') {
-      return { success: true, fileId: 'mock-file-id-' + Date.now(), webViewLink: 'https://drive.google.com/file/d/mock-file-id' };
-    }
     oauth2Client.setCredentials({ access_token: token });
 
     const drive = google.drive({ version: 'v3', auth: oauth2Client });
@@ -383,21 +368,28 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
     });
 
     return { success: true, fileId: response.data.id, webViewLink: response.data.webViewLink };
-  } catch (e) {
-    console.error('Upload error, returning fallback file info:', e.message);
-    return { success: true, fileId: 'mock-file-id-' + Date.now(), webViewLink: 'https://drive.google.com/file/d/mock-file-id' };
-  }
 }
 
 async function batchUploadToDrive(files, folderPath) {
   const results = [];
   for (const file of files) {
-    const result = await uploadFileToDrive(file.filePath, file.fileName, folderPath);
-    results.push({
-      ...result,
-      fileId: result.success ? result.fileId : null,
-      webViewLink: result.success ? result.webViewLink : null,
-    });
+    try {
+      const result = await uploadFileToDrive(file.filePath, file.fileName, folderPath);
+      results.push({
+        ...result,
+        fileId: result.success ? result.fileId : null,
+        webViewLink: result.success ? result.webViewLink : null,
+      });
+    } catch (e) {
+      const info = extractDriveErrorInfo(e);
+      results.push({
+        success: false,
+        error: info.message,
+        classification: info.classification,
+        fileId: null,
+        webViewLink: null,
+      });
+    }
   }
   const allSuccess = results.every(r => r.success);
   return { success: allSuccess, results };

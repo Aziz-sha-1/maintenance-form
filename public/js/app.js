@@ -1382,7 +1382,7 @@ async function setCachedFolderId(path, folderId) {
 async function ensureDriveFolder() {
   console.log('[Drive Folder] ensureDriveFolder called, IS_OFFLINE:', IS_OFFLINE, 'taskIds:', CONFIG.taskIds);
   if (IS_OFFLINE) { console.warn('[Drive Folder] Aborted: IS_OFFLINE is true'); return false; }
-  if (!CONFIG.taskIds.length || CONFIG.taskIds.some(id => !/^\\d{7,8}$/.test(id))) {
+  if (!CONFIG.taskIds.length || CONFIG.taskIds.some(id => !/^\d{7,8}$/.test(id))) {
     console.warn('[Drive Folder] Aborted: invalid or missing taskIds', CONFIG.taskIds);
     driveFolderPath = 'Grand Palm Apartments/Unit 204/2026-12-31/12888888-Trip1';
     tripNumber = 1;

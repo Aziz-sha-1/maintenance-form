@@ -163,7 +163,7 @@ function safeSegment(value, label, max = 120) {
 
 function safeFileName(value) {
   const name = safeSegment(value, 'file name', 180);
-  if (!/^[\\w .()\\-]+$/.test(name) || name.startsWith('.')) throw new Error('Invalid file name');
+  if (!/^[\w .()-]+$/.test(name) || name.startsWith('.')) throw new Error('Invalid file name');
   return name;
 }
 
@@ -188,7 +188,9 @@ function safeDate(value) {
 }
 
 function safeTaskId(value) {
-  if (typeof value !== 'string' || !/^\\d{7,8}$/.test(value)) return '11234588';
+  if (typeof value !== 'string' || !/^\d{7,8}$/.test(value)) {
+    throw new Error('Invalid task ID: must be 7-8 digits');
+  }
   return value;
 }
 
@@ -690,7 +692,7 @@ function requireTaskAccess(req, res, next) {
 
   // Validate each task ID: must be well-formed and match an authorized task
   for (const tid of taskIds) {
-    if (typeof tid !== 'string' || !/^\\d{7,8}$/.test(tid)) {
+    if (typeof tid !== 'string' || !/^\d{7,8}$/.test(tid)) {
       return jsonError(res, 400, 'Malformed task ID');
     }
     if (!authorizedTaskIds.includes(tid)) {
@@ -957,7 +959,7 @@ function createApp(dependencies = {}) {
   app.post('/api/task-data', requireApiKey, async (req, res) => {
     try {
       const { taskId, address, importantNotes, accessInfo } = req.body || {};
-      if (!taskId || !/^\\d{7,8}$/.test(String(taskId))) {
+      if (!taskId || !/^\d{7,8}$/.test(String(taskId))) {
         return jsonError(res, 400, 'Missing or invalid taskId');
       }
       taskDataStore.set(String(taskId), {
@@ -998,7 +1000,7 @@ function createApp(dependencies = {}) {
         return jsonError(res, 400, 'Missing required task IDs');
       }
       for (const tid of taskIds) {
-        if (!/^\\d{7,8}$/.test(String(tid))) {
+        if (!/^\d{7,8}$/.test(String(tid))) {
           return jsonError(res, 400, 'Malformed task ID');
         }
         if (String(tid) !== String(req.session.taskId) && !req.session.taskIds.includes(tid)) {
@@ -1059,7 +1061,7 @@ function createApp(dependencies = {}) {
       if (!tIds.length && req.session && req.session.taskId) {
         tIds = [req.session.taskId];
       }
-      req.body.taskIds = tIds.map(id => String(id).replace(/\\D/g, '')).filter(id => /^\\d{7,8}$/.test(id));
+      req.body.taskIds = tIds.map(id => String(id).replace(/\D/g, '')).filter(id => /^\d{7,8}$/.test(id));
       if (!req.body.taskIds.length && req.session && req.session.taskId) {
         req.body.taskIds = [req.session.taskId];
       }

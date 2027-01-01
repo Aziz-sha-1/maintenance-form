@@ -80,7 +80,7 @@ async function uploadBatchParallel(batch) {
       const formData = new FormData();
       formData.append('folderPath', folderPath);
       formData.append('tripNumber', tripNumber);
-      const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\\D/g, '')))).filter(id => /^\\d{7,8}$/.test(id));
+      const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\D/g, '')))).filter(id => /^\d{7,8}$/.test(id));
       if (taskIds.length === 0 && CONFIG.taskIds && CONFIG.taskIds.length > 0) {
         taskIds.push(...CONFIG.taskIds);
       }
