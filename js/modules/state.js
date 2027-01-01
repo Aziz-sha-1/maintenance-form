@@ -238,6 +238,10 @@ async function syncSharedStateFromDrive() {
       const exchanged = await exchangeSignedToken();
       if (exchanged) {
         res = await fetchFormStateRead(requestBody);
+      } else {
+        // exchangeSignedToken handles "Link expired" - token cleared, user notified
+        console.log('[Drive Restore] Token exchange failed (likely expired link), skipping restore');
+        return { success: false, reason: 'auth_failed' };
       }
     }
     console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
@@ -246,6 +250,10 @@ async function syncSharedStateFromDrive() {
       if (bodyText.includes('shared state not found')) {
         sharedStateModifiedTime = null;
         return { success: true, found: false };
+      }
+      if (bodyText.includes('Link expired')) {
+        console.log('[Drive Restore] Link expired, skipping restore');
+        return { success: false, reason: 'auth_failed' };
       }
       throw new Error(`Drive restore returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
     }

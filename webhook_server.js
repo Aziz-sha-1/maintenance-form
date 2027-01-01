@@ -291,7 +291,7 @@ function verifySignedToken(token) {
   try {
     secret = getSigningSecret();
   } catch {
-    return null; // missing/empty secret: fail safely, never HMAC with empty string
+    return null;
   }
   const parts = token.split('.');
   if (parts.length !== 3) return null;
@@ -313,9 +313,9 @@ function verifySignedToken(token) {
   const exp = Number(payload.exp);
   const iat = Number(payload.iat);
   const now = nowMs();
-  if (!Number.isFinite(exp) || now > exp) return null;
-  if (!Number.isFinite(iat) || iat > now) return null;
-  if (exp - iat > TOKEN_TTL_MS) return null;
+  if (!Number.isFinite(exp) || now > exp) return { error: 'TOKEN_EXPIRED', payload };
+  if (!Number.isFinite(iat) || iat > now + 60000) return { error: 'TOKEN_FUTURE', payload }; // 1min clock skew tolerance
+  if (exp - iat > TOKEN_TTL_MS) return { error: 'TOKEN_TTL_EXCEEDED', payload };
 
   // Required claims
   if (!payload.taskId || !/^\d{7,8}$/.test(String(payload.taskId))) return null;
@@ -400,8 +400,9 @@ function requireSession(req, res, next) {
     // clients (e.g. incognito mode without persistent cookies/localStorage).
     const bodyToken = req.body && req.body.token;
     if (bodyToken) {
-      const payload = verifySignedToken(bodyToken);
-      if (payload) {
+      const verified = verifySignedToken(bodyToken);
+      if (verified && !verified.error) {
+        const payload = verified;
         const { sessionId: newSid, csrfToken, expiresAt } = createSession(
           payload.taskId, payload.techId, payload.propertyId, payload.formData
         );
@@ -409,6 +410,8 @@ function requireSession(req, res, next) {
         res.cookie(CSRF_COOKIE_NAME, csrfToken, { path: '/', maxAge: Math.floor(SESSION_TTL_MS / 1000), httpOnly: false, secure: true, sameSite: 'strict' });
         session = getSession(newSid);
         req.csrfToken = csrfToken;
+      } else if (verified?.error === 'TOKEN_EXPIRED') {
+        return jsonError(res, 401, 'Link expired');
       }
     }
   }
@@ -645,10 +648,12 @@ function createApp(dependencies = {}) {
       if (!token || typeof token !== 'string') {
         return jsonError(res, 400, 'Missing token');
       }
-      const payload = verifySignedToken(token);
-      if (!payload) {
-        return jsonError(res, 401, 'Invalid or expired token');
+      const verified = verifySignedToken(token);
+      if (!verified || verified.error) {
+        const msg = verified?.error === 'TOKEN_EXPIRED' ? 'Link expired' : 'Invalid or expired token';
+        return jsonError(res, 401, msg);
       }
+      const payload = verified;
       const { sessionId, csrfToken, expiresAt } = createSession(
         payload.taskId, payload.techId, payload.propertyId, payload.formData
       );

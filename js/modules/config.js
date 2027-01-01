@@ -480,6 +480,16 @@ async function exchangeSignedToken() {
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
+      // Handle expired link specifically
+      if (res.status === 401 && body.error === 'Link expired') {
+        // Clear stale token
+        try { localStorage.removeItem('mf_signed_token'); } catch {}
+        const cleanParams = new URLSearchParams(window.location.search);
+        cleanParams.delete('token');
+        window.history.replaceState({}, document.title, window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : ''));
+        showLoadingError('This link has expired. Please request a new one.');
+        return false;
+      }
       throw new Error(body.error || `Session exchange failed HTTP ${res.status}`);
     }
     const data = await res.json();
@@ -493,13 +503,6 @@ async function exchangeSignedToken() {
     }
     // Persist token so subsequent visits (without ?token= URL param) can re-establish session
     try { localStorage.setItem('mf_signed_token', token); } catch {}
-    // Keep token in URL for session persistence & debugging if needed
-    // const cleanParams = new URLSearchParams(window.location.search);
-    // cleanParams.delete('token');
-    // cleanParams.delete('sig');
-    // cleanParams.delete('exp');
-    // const cleanUrl = window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : '');
-    // window.history.replaceState({}, document.title, cleanUrl);
     return true;
   } catch (e) {
     console.error('Signed token exchange failed:', e.message);
