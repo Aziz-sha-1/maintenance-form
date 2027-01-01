@@ -997,5 +997,46 @@ if (require.main === module) {
 
 // sessions and csrfTokens are exported for test/observability only.
 // They are in-memory and lost on Render restart by design; sessions are
+// Temporary test endpoint - REMOVE AFTER USE
+app.get('/api/test/token', (req, res) => {
+  const task_ids = ["12888888", "12888889"];
+  const form_data = {
+    "propertyName": "Grand Palm Apartments",
+    "unitNumber": "204",
+    "techName": "Jane Smith",
+    "taskIds": task_ids,
+    "trade": "Plumbing",
+    "tripNumber": 1,
+    "issueDescriptions": {
+      "12888888": "Kitchen sink leaking under cabinet - water pooling on floor",
+      "12888889": "Bathroom toilet running continuously - flapper valve needs replacement"
+    },
+    "technicianInstructions": {
+      "12888888": "Check supply lines and P-trap. Replace corroded fittings. Test for leaks after repair.",
+      "12888889": "Remove tank lid, inspect flapper and chain. Replace flapper if worn. Adjust chain length. Verify proper flush."
+    }
+  };
+  
+  const token = generateSignedToken({
+    taskId: task_ids[0],
+    techId: "tech_jane_smith",
+    propertyId: "grand_palm_apt_204",
+    formData: form_data
+  });
+  
+  const params = {
+    token: token,
+    taskIds: task_ids.join(','),
+    titles: "Plumbing — Kitchen Sink Leaking|Plumbing — Bathroom Toilet Running",
+    trades: "Plumbing|Plumbing",
+    property: "Grand Palm Apartments",
+    unit: "204",
+    tech: "Jane Smith"
+  };
+  
+  const url = "https://maintenance-form.onrender.com/?" + Object.entries(params).map(([k,v]) => k + "=" + encodeURIComponent(v)).join("&");
+  res.json({ token, url });
+});
+
 // re-established by re-exchanging a still-valid signed link (no database/Redis).
 module.exports = { app, createApp, sessions, csrfTokens, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName, canonicalJson, generateSignedToken, verifySignedToken };
