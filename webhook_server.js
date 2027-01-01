@@ -47,11 +47,11 @@ function getSigningSecret() {
 const SESSION_COOKIE_NAME = 'mf_session';
 const REFRESH_COOKIE_NAME = 'mf_refresh';
 const CSRF_COOKIE_NAME = 'mf_csrf';
-const ACCESS_TOKEN_TTL_SEC = 30 * 60;           // 30 minutes — short-lived access token
-const REFRESH_TOKEN_TTL_SEC = 30 * 24 * 60 * 60; // 30 days — long-lived refresh token
+const ACCESS_TOKEN_TTL_SEC = 24 * 60 * 60;           // 24 hours — minimum token lifetime
+const REFRESH_TOKEN_TTL_SEC = 30 * 24 * 60 * 60;     // 30 days — long-lived refresh token
 const ACCESS_TOKEN_TTL_MS = ACCESS_TOKEN_TTL_SEC * 1000;
 const REFRESH_TOKEN_TTL_MS = REFRESH_TOKEN_TTL_SEC * 1000;
-const TOKEN_TTL_SEC = 24 * 60 * 60;              // 24 hours — signed link lifetime
+const TOKEN_TTL_SEC = 24 * 60 * 60;                   // 24 hours — signed link lifetime
 const ISSUER = 'hermes-maintenance-form';
 const AUDIENCE = 'maintenance-form';
 

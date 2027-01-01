@@ -208,7 +208,7 @@ describe('Authentication — Access Token and Refresh Token', () => {
     };
   }
 
-  test('generateAccessToken produces valid short-lived token', () => {
+  test('generateAccessToken produces valid token with >=24h lifetime', () => {
     const claims = makeClaims();
     const token = mod.generateAccessToken(claims);
     assert.ok(typeof token === 'string');
@@ -218,7 +218,7 @@ describe('Authentication — Access Token and Refresh Token', () => {
     const payload = JSON.parse(mod.base64urlDecode(parts[1]).toString());
     assert.strictEqual(payload.scope, 'access');
     assert.ok(payload.exp > Math.floor(Date.now() / 1000));
-    assert.ok(payload.exp - payload.iat < 60 * 60); // < 1 hour (in seconds)
+    assert.ok(payload.exp - payload.iat >= 24 * 60 * 60); // >= 24 hours (in seconds)
   });
 
   test('generateRefreshToken produces valid long-lived token', () => {
@@ -312,7 +312,7 @@ describe('Authentication — Session Cookie Management', () => {
     assert.ok(accessCookie.includes('HttpOnly'));
     assert.ok(accessCookie.includes('Secure'));
     assert.ok(accessCookie.toLowerCase().includes('samesite=strict'));
-    assert.ok(accessCookie.includes('Max-Age=1800')); // 30 min
+    assert.ok(accessCookie.includes('Max-Age=86400')); // 24 hours
 
     // Check refresh token cookie
     const refreshCookie = setCookie.find(c => c.startsWith('mf_refresh='));

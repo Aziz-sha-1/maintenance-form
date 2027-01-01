@@ -54,7 +54,7 @@ function makeToken(overrides = {}) {
   const header = canonicalJson({ alg: 'HS256', typ: 'JWT' });
   const payloadObj = {
     aud: 'maintenance-form',
-    exp: Date.now() + 15 * 60 * 1000,
+    exp: Date.now() + 24 * 60 * 60 * 1000,
     // Non-sensitive fields only — mirrors Code.gs generateAllLinks()/doGet() formData.
     formData: {
       unitNumber: '101',

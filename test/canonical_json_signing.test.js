@@ -110,7 +110,7 @@ describe('signing secret fail-safe (missing / empty secret never computes HMAC w
     propertyId: '568713',
     formData: { address: '1051 Lee Road' },
     iat: Date.now(),
-    exp: Date.now() + 15 * 60 * 1000
+    exp: Date.now() + 24 * 60 * 60 * 1000
   };
 
   it('webhook verifySignedToken returns null (no throw) when SIGNING_SECRET missing', () => {
