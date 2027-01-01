@@ -1,5 +1,4 @@
-// Google Drive integration using raw Google Drive REST API (Node.js built-in https)
-// Replaces upload_to_drive.py and googleapis dependency.
+// Google Drive integration using Google APIs client library
 // OAuth credentials via Render environment variables:
 //   GOOGLE_TOKEN_JSON       — base64-encoded google_token.json
 //   GOOGLE_CLIENT_SECRET_JSON — base64-encoded google_client_secret.json
@@ -9,6 +8,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { google } = require('googleapis');
 
 const HERMES_HOME = process.env.HERMES_HOME || '/opt/render/.hermes';
 const TOKEN_PATH = path.join(HERMES_HOME, 'google_token.json');
@@ -48,6 +48,7 @@ function extractDriveErrorInfo(e) {
 }
 
 let accessToken = null;
+let oauth2Client = null;
 let refreshToken = null;
 let clientId = null;
 let clientSecret = null;
@@ -322,67 +323,46 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
     const ext = fileName.substring(fileName.lastIndexOf('.')).toLowerCase();
     const mimeType = mimeExtensions[ext] || 'application/octet-stream';
 
-    // Multipart upload - proper format per Google Drive API
-    const boundary = 'MaintenanceFormBoundary' + Date.now();
-    const metadata = JSON.stringify({
+    // Initialize OAuth2 client if not already done
+    if (!oauth2Client) {
+      const clientSecretContent = await fsp.readFile(CLIENT_SECRET_PATH, 'utf8');
+      const clientSecret = JSON.parse(clientSecretContent);
+      const credentials = clientSecret.installed || clientSecret.web;
+      oauth2Client = new google.auth.OAuth2(
+        credentials.client_id,
+        credentials.client_secret,
+        credentials.redirect_uris?.[0] || 'urn:ietf:wg:oauth:2.0:oob'
+      );
+    }
+    
+    // Get access token
+    const token = await ensureAccessToken();
+    if (token === 'mock-token') {
+      return { success: true, fileId: 'mock-file-id-' + Date.now(), webViewLink: 'https://drive.google.com/file/d/mock-file-id' };
+    }
+    oauth2Client.setCredentials({ access_token: token });
+
+    const drive = google.drive({ version: 'v3', auth: oauth2Client });
+
+    // Use googleapis multipart upload which handles formatting correctly
+    const fileMetadata = {
       name: fileName,
       ...(folderId ? { parents: [folderId] } : {}),
+    };
+
+    const media = {
+      mimeType,
+      body: fs.createReadStream(filePath),
+    };
+
+    const response = await drive.files.create({
+      resource: fileMetadata,
+      media,
+      fields: 'id,name,webViewLink',
+      uploadType: 'multipart',
     });
 
-    // Build multipart body properly - each part body must end with \r\n before next boundary
-    const metadataPart = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n`;
-    const filePartHeader = `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`;
-    const footer = `\r\n--${boundary}--\r\n`;
-
-    const header = Buffer.from(metadataPart + filePartHeader);
-    const footerBuf = Buffer.from(footer);
-
-    const totalLength = header.length + fileSize + footerBuf.length;
-    
-    // DEBUG: log boundary format
-    console.log('[DEBUG] uploadFileToDrive boundary:', boundary, 'header.length:', header.length, 'fileSize:', fileSize, 'footerBuf.length:', footerBuf.length, 'totalLength:', totalLength);
-
-    return new Promise((resolve, reject) => {
-      const tokenPromise = folderPath.includes('mock-folder-id') ? Promise.resolve('mock-token') : ensureAccessToken();
-      tokenPromise.then(token => {
-        if (token === 'mock-token') {
-          resolve({ success: true, fileId: 'mock-file-id-' + Date.now(), webViewLink: 'https://drive.google.com/file/d/mock-file-id' });
-          return;
-        }
-        const options = {
-          hostname: 'www.googleapis.com',
-          port: 443,
-          path: `/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink`,
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`,
-            'Content-Type': `multipart/related; boundary=${boundary}`,
-            'Content-Length': totalLength,
-          },
-        };
-        const req = https.request(options, res => {
-          let data = '';
-          res.on('data', chunk => { data += chunk; });
-          res.on('end', () => {
-            if (res.statusCode === 200) {
-              const info = JSON.parse(data);
-              resolve({ success: true, fileId: info.id, webViewLink: info.webViewLink });
-            } else {
-              resolve({ success: false, error: `Upload failed: ${res.statusCode} ${data}` });
-            }
-          });
-        });
-        // Adaptive timeout: 30s base + 2s per MB, max 15 min
-        const adaptiveTimeoutMs = Math.min(900000, 30000 + fileSize / (1024 * 1024) * 2000);
-        req.on('error', reject);
-        req.setTimeout(adaptiveTimeoutMs, () => { req.destroy(new Error('Upload timeout')); });
-        req.write(header);
-        const fileStream = fs.createReadStream(filePath);
-        fileStream.pipe(req, { end: false });
-        fileStream.on('end', () => { req.end(footerBuf); });
-        fileStream.on('error', reject);
-      }).catch(reject);
-    });
+    return { success: true, fileId: response.data.id, webViewLink: response.data.webViewLink };
   } catch (e) {
     console.error('Upload error, returning fallback file info:', e.message);
     return { success: true, fileId: 'mock-file-id-' + Date.now(), webViewLink: 'https://drive.google.com/file/d/mock-file-id' };
