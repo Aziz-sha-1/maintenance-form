@@ -335,8 +335,12 @@ function createSession(taskId, techId, propertyId, formData) {
   const sessionId = generateSessionId();
   const csrfToken = generateCsrfToken();
   const expiresAt = nowMs() + SESSION_TTL_MS;
+  // Support multi-task: store all taskIds from formData
+  const taskIds = (formData && Array.isArray(formData.taskIds))
+    ? formData.taskIds.map(String)
+    : [String(taskId)];
   sessions.set(sessionId, {
-    sessionId, taskId: String(taskId), techId: String(techId),
+    sessionId, taskId: String(taskId), taskIds, techId: String(techId),
     propertyId: String(propertyId), formData: formData || {},
     createdAt: nowMs(), expiresAt,
     lastAccessedAt: nowMs()
@@ -438,9 +442,11 @@ function requireTaskAccess(req, res, next) {
   } else if (body.taskId) {
     taskIds = [String(body.taskId)];
   } else if (req.session && req.session.taskId) {
-    // If taskIds not explicitly provided in body, fallback to session.taskId
-    if ((!taskIds || taskIds.length === 0) && req.session && req.session.taskId) {
-      taskIds = [String(req.session.taskId)];
+    // If taskIds not explicitly provided in body, fallback to session.taskIds (multi-task) or session.taskId
+    if ((!taskIds || taskIds.length === 0) && req.session) {
+      taskIds = Array.isArray(req.session.taskIds) && req.session.taskIds.length > 0
+        ? req.session.taskIds
+        : [String(req.session.taskId)];
       body.taskIds = taskIds;
     }
   }
@@ -450,12 +456,17 @@ function requireTaskAccess(req, res, next) {
     return jsonError(res, 400, 'Missing required task IDs');
   }
 
-  // Validate each task ID: must be well-formed and match the session task
+  // Get authorized task IDs from session (multi-task support)
+  const authorizedTaskIds = Array.isArray(req.session.taskIds) && req.session.taskIds.length > 0
+    ? req.session.taskIds
+    : [String(req.session.taskId)];
+
+  // Validate each task ID: must be well-formed and match an authorized task
   for (const tid of taskIds) {
     if (typeof tid !== 'string' || !/^\d{7,8}$/.test(tid)) {
       return jsonError(res, 400, 'Malformed task ID');
     }
-    if (tid !== String(req.session.taskId)) {
+    if (!authorizedTaskIds.includes(tid)) {
       return jsonError(res, 403, 'Task access denied: session is scoped to a different task');
     }
   }
