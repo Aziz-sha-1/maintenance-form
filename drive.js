@@ -329,20 +329,15 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
       ...(folderId ? { parents: [folderId] } : {}),
     });
 
-    // Build multipart body properly
-    const headerParts = [
-      `--${boundary}`,
-      'Content-Type: application/json; charset=UTF-8',
-      '',
-      metadata,
-      `--${boundary}`,
-      `Content-Type: ${mimeType}`,
-      '',
-    ];
-    const header = Buffer.from(headerParts.join('\r\n') + '\r\n');
-    const footer = Buffer.from(`\r\n--${boundary}--\r\n`);
+    // Build multipart body properly - metadata part should NOT have trailing \r\n
+    const metadataPart = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}`;
+    const filePartHeader = `\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`;
+    const footer = `\r\n--${boundary}--\r\n`;
 
-    const totalLength = header.length + fileSize + footer.length;
+    const header = Buffer.from(metadataPart + filePartHeader);
+    const footerBuf = Buffer.from(footer);
+
+    const totalLength = header.length + fileSize + footerBuf.length;
 
     return new Promise((resolve, reject) => {
       const tokenPromise = folderPath.includes('mock-folder-id') ? Promise.resolve('mock-token') : ensureAccessToken();
@@ -381,7 +376,7 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
         req.write(header);
         const fileStream = fs.createReadStream(filePath);
         fileStream.pipe(req, { end: false });
-        fileStream.on('end', () => { req.end(footer); });
+        fileStream.on('end', () => { req.end(footerBuf); });
         fileStream.on('error', reject);
       }).catch(reject);
     });
