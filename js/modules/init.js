@@ -16,6 +16,8 @@ async function loadJsPDF() {
       new Promise((resolve, reject) => {
         const s = document.createElement('script');
         s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+        s.integrity = 'sha512-qZvrmS2ekKPF2mSznTQsxqPgnpkI4DNTlrdUmTzrDgektczlKNRRhy5X5AAOnx5S09ydFYWWNSfcEqDTTHgtNA==';
+        s.crossOrigin = 'anonymous';
         s.onload = () => {
           if (window.jspdf && window.jspdf.jsPDF) {
             window.jsPDF = window.jspdf.jsPDF;
@@ -27,7 +29,7 @@ async function loadJsPDF() {
         s.onerror = reject;
         document.head.appendChild(s);
       }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('jsPDF load timeout')), 10000))
+      new Promise((_, reject) => setTimeout(() => reject(new Error('jsPDF load timeout')), 30000))
     ]);
     return window.jsPDF;
   } catch (e) {
@@ -314,7 +316,9 @@ async function generatePDF() {
 
         if (trip.entryTime) {
           const entryStr = fmtDate(trip.entryTime);
-          const methodLabel = String(trip.method || DASH);
+          // Validate method against allowlist to prevent XSS (defense-in-depth)
+          const allowedMethods = ['phone', 'in_person', 'keybox', 'lockbox', 'other'];
+          const methodLabel = allowedMethods.includes(trip.method) ? trip.method : (trip.method ? escapeHtml(trip.method) : DASH);
           const statusLabel = statusLabels[trip.tenantStatus] || trip.tenantStatus || DASH;
           const info = 'Entry: ' + entryStr + '  |  Waited: ' + String(trip.waitMinutes || 0) + 'm  |  Method: ' + methodLabel + '  |  Status: ' + statusLabel;
           doc.setFont('helvetica', 'normal');
@@ -667,7 +671,7 @@ async function generatePDF() {
       doc.setFont('helvetica', 'bold');
       const folderName = driveFolderPath.split('/').pop();
       doc.text(folderName, margin + 62, y);
-      const folderId = driveFolderPath.split('/').pop();
+      const folderId = driveFolderId || driveFolderPath.split('/').pop();
       const driveUrl = 'https://drive.google.com/drive/folders/' + folderId;
       const textWidth = doc.getTextWidth(folderName);
       doc.link(margin + 62, y - 3, textWidth + 6, 10, { url: driveUrl });

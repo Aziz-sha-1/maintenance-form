@@ -481,12 +481,15 @@ async function exchangeSignedToken() {
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      if (res.status === 401 && body.error === 'Link expired') {
+      if (res.status === 401 && (body.error === 'Link expired' || body.error === 'Token replay detected')) {
         try { localStorage.removeItem('mf_signed_token'); } catch {}
         const cleanParams = new URLSearchParams(window.location.search);
         cleanParams.delete('token');
         window.history.replaceState({}, document.title, window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : ''));
-        showLoadingError('This link has expired. Please request a new one.');
+        const msg = body.error === 'Token replay detected'
+          ? 'This link has already been used. Please request a new one.'
+          : 'This link has expired. Please request a new one.';
+        showLoadingError(msg);
         return false;
       }
       throw new Error(body.error || `Session exchange failed HTTP ${res.status}`);
@@ -601,13 +604,32 @@ async function fetchTaskData() {
       throw new Error(body.error || `fetchTaskData failed HTTP ${res.status}`);
     }
     const data = await res.json();
-    if (data.taskId && Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(data.taskId)) {
+    // Support multi-task response: { tasks: { taskId: { address, importantNotes, accessInfo } } }
+    if (data.tasks && typeof data.tasks === 'object') {
+      // Store per-task sensitive data
+      CONFIG.taskSensitiveData = data.tasks;
+      // For backward compatibility, populate from first task
+      const firstTaskId = Object.keys(data.tasks)[0];
+      if (firstTaskId) {
+        const firstData = data.tasks[firstTaskId];
+        CONFIG.address = firstData.address || '';
+        CONFIG.importantNotes = firstData.importantNotes || '';
+        CONFIG.accessInfo = firstData.accessInfo || '';
+      }
+      // Also add any new taskIds to CONFIG.taskIds
+      for (const taskId of Object.keys(data.tasks)) {
+        if (Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(taskId)) {
+          CONFIG.taskIds.push(taskId);
+        }
+      }
+    } else if (data.taskId && Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(data.taskId)) {
+      // Legacy single-task response
       CONFIG.taskIds.push(data.taskId);
+      CONFIG.address = data.address || '';
+      CONFIG.importantNotes = data.importantNotes || '';
+      CONFIG.accessInfo = data.accessInfo || '';
     }
-    CONFIG.address = data.address || '';
-    CONFIG.importantNotes = data.importantNotes || '';
-    CONFIG.accessInfo = data.accessInfo || '';
-    // Populate readonly display fields
+    // Populate readonly display fields (from first task for backward compat)
     const addrDisplay = document.getElementById('addressDisplay');
     const addrInput = document.getElementById('address');
     const notesEl = document.getElementById('importantNotes');
@@ -741,6 +763,17 @@ function showStatus(type, msg) {
 async function init() {
   if (typeof document === 'undefined' || !document.getElementById) return;
   if (!document.getElementById('loadingScreen') || !document.getElementById('formContent')) return;
+  
+  // Validate required URL parameters before proceeding
+  const requiredParams = ['tech', 'property', 'unit', 'taskIds', 'chatId'];
+  const missingParams = requiredParams.filter(p => !params.get(p) || params.get(p) === '');
+  if (missingParams.length > 0) {
+    const err = new Error('Invalid form link — missing required parameters: ' + missingParams.join(', ') + '. Contact dispatcher for a valid link.');
+    console.error('URL validation failed:', err.message);
+    showLoadingError(err);
+    return;
+  }
+  
   function showProgress(msg) {
     const el = document.getElementById('loadingProgress');
     if (el) el.textContent = msg;
@@ -1379,6 +1412,7 @@ async function setCachedFolderId(path, folderId) {
 }
 
 // ===== DRIVE FOLDER =====
+let driveFolderId = null; // Actual Google Drive folder ID
 async function ensureDriveFolder() {
   console.log('[Drive Folder] ensureDriveFolder called, IS_OFFLINE:', IS_OFFLINE, 'taskIds:', CONFIG.taskIds);
   if (IS_OFFLINE) { console.warn('[Drive Folder] Aborted: IS_OFFLINE is true'); return false; }
@@ -1428,6 +1462,7 @@ async function ensureDriveFolder() {
     console.log('[Drive Folder] /ensure-folder response data:', JSON.stringify(data));
     if (!data || data.success !== true || !data.folderPath) throw new Error(data?.error || t('Drive folder was not created'));
     driveFolderPath = data.folderPath;
+    driveFolderId = data.folderId || null; // Store actual Drive folder ID
     tripNumber = Number(data.tripNumber) || 1;
     folderCreatedAt = new Date().toISOString();
     if (Array.isArray(data.folders)) {
@@ -1444,11 +1479,10 @@ async function ensureDriveFolder() {
     updateSyncIndicator('synced', 'Drive ready');
     return true;
   } catch (e) {
-    console.warn('[Drive Folder] Creation failed, using graceful fallback:', e.message);
-    driveFolderPath = `${CONFIG.propertyName || 'Property'}/Unit ${CONFIG.unitNumber || '101'}/${new Date().toISOString().split('T')[0]}/${CONFIG.taskIds[0] || '12888888'}-Trip1`;
-    tripNumber = 1;
-    updateSyncIndicator('synced', 'Drive ready (offline sync)');
-    return true;
+    console.error('[Drive Folder] Creation failed:', e.message);
+    // Do NOT set a fake path — return false so caller knows Drive is unavailable
+    updateSyncIndicator('error', 'Drive unavailable: ' + e.message);
+    return false;
   }
 }
 
@@ -1553,7 +1587,16 @@ let previewMediaGroup = [];   // array of media items for the current field
 let previewMediaIndex = 0;    // current position in previewMediaGroup
 const imageLike = m => /^image\//i.test(m?.type || '') || /\.(jpe?g|png|gif|webp|bmp|heic|heif)$/i.test(m?.fileName || '');
 function mediaDisplayUrl(media) {
-  return driveOriginalUrls.get(media?.tempId || media?.driveFileId) || media?.thumbDataUrl || media?.dataUrl || (media?.file ? URL.createObjectURL(media.file) : '');
+  // Priority: driveOriginalUrls (high-res restored) > driveUrl (Drive web link) > thumbDataUrl > dataUrl > file blob URL > placeholder
+  // Validate driveUrl protocol to prevent javascript: XSS
+  const driveUrl = media?.driveUrl;
+  const safeDriveUrl = (driveUrl && typeof driveUrl === 'string' && driveUrl.startsWith('https://')) ? driveUrl : null;
+  return driveOriginalUrls.get(media?.tempId || media?.driveFileId) || 
+         safeDriveUrl || 
+         media?.thumbDataUrl || 
+         media?.dataUrl || 
+         (media?.file ? URL.createObjectURL(media.file) : 
+          'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMTQwIiB2aWV3Qm94PSIwIDAgMjAwIDE0MCI+PHJlY3Qgd2lkdGg9IjIwMCIgaGVpZ2h0PSIxNDAiIHJ4PSIxMiIgZmlsbD0iI2U1ZTdlYiIvPjx0ZXh0IHg9IjEwMCIgeT0iNzAiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtZmFtaWx5PSItYXBwbGUtc3lzdGVtLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjEyIiBmaWxsPSIjOWNhM2FmIj5JbWFnZSBub3QgYXZhaWxhYmxlPC90ZXh0Pjwvc3ZnPg==');
 }
 async function ensureOriginalMedia(media) {
   const key = media?.tempId || media?.driveFileId;
@@ -2355,14 +2398,17 @@ function renderTasks() {
             <div class="field">
               <label>${t('Before Photos')} ${t('(Your Photos)')} <span class="required-badge">*</span></label>
                <div class="photo-upload" id="issueUpload-${task.id}" ${!unitPhotoReady ? 'class="photo-upload"' : ''}>
-                <div class="upload-text">${t('Add before photos/videos')}</div>
-                <div class="btn-row" style="justify-content:center;margin-top:8px">
-                  <button class="btn secondary" type="button" onclick="openMediaCamera('${task.id}', 'issue')">📷 ${t('Take photo (multi)')}</button>
-                  <button class="btn secondary" type="button" onclick="document.getElementById('issueFileInput-${task.id}').click()">${t('Choose files')}</button>
-                </div>
-                <input type="file" id="issueCameraInput-${task.id}" accept="image/*" capture="environment" style="display:none" onchange="handleIssueMedia(this, '${task.id}')">
-                <input type="file" id="issueFileInput-${task.id}" multiple style="display:none" onchange="handleIssueMedia(this, '${task.id}')">
-              </div>
+                 <div class="upload-text">${t('Add before photos/videos')}</div>
+                 <div class="btn-row" style="justify-content:center;margin-top:8px">
+                   <button class="btn secondary" type="button" onclick="openMediaCamera('${task.id}', 'issue')">📷 ${t('Take photo (multi)')}</button>
+                   <button class="btn secondary" type="button" onclick="document.getElementById('issueCameraInput-${task.id}').click()">📸 ${t('Take photo')}</button>
+                   <button class="btn secondary" type="button" onclick="document.getElementById('issueGalleryInput-${task.id}').click()">📁 ${t('Choose files')}</button>
+                 </div>
+                 <!-- Camera input: capture="environment" for native camera app (single photo) -->
+                 <input type="file" id="issueCameraInput-${task.id}" accept="image/*" capture="environment" style="display:none" onchange="handleIssueMedia(this, '${task.id}')">
+                 <!-- Gallery input: multiple for gallery selection (multiple photos/videos) -->
+                 <input type="file" id="issueGalleryInput-${task.id}" accept="image/*,video/*" multiple style="display:none" onchange="handleIssueMedia(this, '${task.id}')">
+               </div>
               <div class="media-grid" id="issueUserPreview-${task.id}"></div>
               <div class="media-count" id="issueUserCount-${task.id}">${t('0 files')}</div>
             </div>
@@ -2382,10 +2428,13 @@ function renderTasks() {
                 <div class="upload-text">${t('Add after photos/videos')}</div>
                 <div class="btn-row" style="justify-content:center;margin-top:8px">
                   <button class="btn secondary" type="button" onclick="openMediaCamera('${task.id}', 'work')">📷 ${t('Take photo (multi)')}</button>
-                  <button class="btn secondary" type="button" onclick="document.getElementById('workFileInput-${task.id}').click()">${t('Choose files')}</button>
+                  <button class="btn secondary" type="button" onclick="document.getElementById('workCameraInput-${task.id}').click()">📸 ${t('Take photo')}</button>
+                  <button class="btn secondary" type="button" onclick="document.getElementById('workGalleryInput-${task.id}').click()">📁 ${t('Choose files')}</button>
                 </div>
+                <!-- Camera input: capture="environment" for native camera app (single photo) -->
                 <input type="file" id="workCameraInput-${task.id}" accept="image/*" capture="environment" style="display:none" onchange="handleWorkMedia(this, '${task.id}')">
-                <input type="file" id="workFileInput-${task.id}" multiple style="display:none" onchange="handleWorkMedia(this, '${task.id}')">
+                <!-- Gallery input: multiple for gallery selection (multiple photos/videos) -->
+                <input type="file" id="workGalleryInput-${task.id}" accept="image/*,video/*" multiple style="display:none" onchange="handleWorkMedia(this, '${task.id}')">
               </div>
               <div class="media-grid" id="workPreview-${task.id}"></div>
               <div class="media-count" id="workCount-${task.id}">${t('0 files')}</div>
@@ -3387,7 +3436,9 @@ async function generatePDF() {
 
         if (trip.entryTime) {
           const entryStr = fmtDate(trip.entryTime);
-          const methodLabel = String(trip.method || DASH);
+          // Validate method against allowlist to prevent XSS
+          const allowedMethods = ['phone', 'in_person', 'keybox', 'lockbox', 'other'];
+          const methodLabel = allowedMethods.includes(trip.method) ? trip.method : (trip.method ? escapeHtml(trip.method) : DASH);
           const statusLabel = statusLabels[trip.tenantStatus] || trip.tenantStatus || DASH;
           const info = 'Entry: ' + entryStr + '  |  Waited: ' + String(trip.waitMinutes || 0) + 'm  |  Method: ' + methodLabel + '  |  Status: ' + statusLabel;
           doc.setFont('helvetica', 'normal');

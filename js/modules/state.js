@@ -291,6 +291,11 @@ async function syncSharedStateFromDrive() {
       if (!taskStates[id]) taskStates[id] = { issueDesc: '', technicianActions: '', issueMedia: [], workMedia: [], materials: '', notes: '', status: '', supplyRuns: [], timer: { elapsed: 0 } };
       Object.assign(taskStates[id], { issueDesc: ts.issueDesc || '', technicianActions: ts.technicianActions || '', materials: ts.materials || '', notes: ts.notes || '', status: ts.status || '', supplyRuns: ts.supplyRuns || [] });
       taskStates[id].timer.elapsed = ts.timer?.elapsed || 0;
+      
+      // Collect local pending media before merge to prevent data loss
+      const localPendingIssue = (taskStates[id].issueMedia || []).filter(m => m.syncStatus === 'pending' && (!m.driveFileId || m.driveFileId === ''));
+      const localPendingWork = (taskStates[id].workMedia || []).filter(m => m.syncStatus === 'pending' && (!m.driveFileId || m.driveFileId === ''));
+      
       const mergeMedia = (target, incoming) => (incoming || []).forEach(m => {
         const old = target.find(x => x.tempId && x.tempId === m.tempId);
         if (old) Object.assign(old, m);
@@ -298,6 +303,18 @@ async function syncSharedStateFromDrive() {
       });
       mergeMedia(taskStates[id].issueMedia, ts.issueMedia);
       mergeMedia(taskStates[id].workMedia, ts.workMedia);
+      
+      // Re-add local pending media that aren't in remote
+      localPendingIssue.forEach(m => {
+        if (!taskStates[id].issueMedia.find(x => x.tempId === m.tempId)) {
+          taskStates[id].issueMedia.push({ ...m, file: null });
+        }
+      });
+      localPendingWork.forEach(m => {
+        if (!taskStates[id].workMedia.find(x => x.tempId === m.tempId)) {
+          taskStates[id].workMedia.push({ ...m, file: null });
+        }
+      });
     });
     sharedStateSavedAt = remoteTime;
     renderTasks(); renderUnitPhotoPreview(); renderGlobalSupplyRuns(); tasks.forEach(t => checkTaskReady(t.id));

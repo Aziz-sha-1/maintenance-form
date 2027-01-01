@@ -179,13 +179,15 @@ function getWebhookApiKey() {
  * Preserves original row numbers: links are written to the same row as their task data.
  * Rows without task IDs are skipped and remain untouched.
  * If task data submission fails, the link is not generated for that task.
+ * Failures are tracked per-row so one failure does not terminate the entire loop.
  */
 function generateAllLinks() {
   const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName('Sheet1');
   const data = sheet.getDataRange().getValues();
-  const linksToWrite = []; // Array of {rowIndex, link}
-  const defaultTechId = '3572565';
-  const defaultPropertyId = '568713';
+  const linksToWrite = []; // Array of {row, link}
+  const failures = [];     // Array of {row, taskId, reason}
+  const defaultTechId = '3572565'; // Fallback if spreadsheet column missing
+  const defaultPropertyId = '568713'; // Fallback if spreadsheet column missing
   let generatedCount = 0;
   let skippedCount = 0;
 
@@ -207,26 +209,42 @@ function generateAllLinks() {
     const trade = row[5] || '';
     const importantNotes = row[8] || '';
     const accessInfo = row[9] || '';
+    // Read techId and propertyId from spreadsheet columns K and L (0-indexed 10, 11)
+    // Fall back to defaults for backward compatibility with existing sheets
+    const techId = row[10] || defaultTechId;
+    const propertyId = row[11] || defaultPropertyId;
 
-    // Post sensitive fields server-side so the technician can retrieve them
-    // via authenticated GET /api/task-data. Never in the token or URL.
-    // If this fails, we do not generate a link for this task.
-    postTaskData(taskId, address, importantNotes, accessInfo);
+    try {
+      // Post sensitive fields server-side so the technician can retrieve them
+      // via authenticated GET /api/task-data. Never in the token or URL.
+      // If this fails, we do not generate a link for this task.
+      postTaskData(taskId, address, importantNotes, accessInfo);
 
-    const formData = {
-      unitNumber: unit,
-      propertyName: propertyName,
-      techName: techName,
-      taskTitles: taskTitle ? [taskTitle] : [],
-      taskTrades: trade ? [trade] : []
-    };
+      const formData = {
+        unitNumber: unit,
+        propertyName: propertyName,
+        techName: techName,
+        taskTitles: taskTitle ? [taskTitle] : [],
+        taskTrades: trade ? [trade] : []
+      };
 
-    const token = generateSignedToken([taskId], defaultTechId, defaultPropertyId, formData);
-    const link = buildFormLink(token, taskId, propertyName, unit, techName, taskTitle, trade);
-    
-    // Store with original sheet row number for correct placement
-    linksToWrite.push({ row: sheetRowNum, link: link });
-    generatedCount++;
+      const token = generateSignedToken([taskId], techId, propertyId, formData);
+      const link = buildFormLink(token, taskId, propertyName, unit, techName, taskTitle, trade);
+      
+      // Store with original sheet row number for correct placement
+      linksToWrite.push({ row: sheetRowNum, link: link });
+      generatedCount++;
+
+    } catch (error) {
+      failures.push({
+        row: sheetRowNum,
+        taskId: String(taskId),
+        reason: String(error.message || error)
+      });
+
+      console.error('Task failed at row ' + sheetRowNum + ': ' + error);
+      continue;
+    }
   }
 
   // Write each link to its correct original row
@@ -235,9 +253,16 @@ function generateAllLinks() {
   }
 
   if (generatedCount > 0) {
-    SpreadsheetApp.getUi().alert('Generated ' + generatedCount + ' links in column M. Skipped ' + skippedCount + ' rows without task IDs.');
+    let msg = 'Generated ' + generatedCount + ' links in column M. Skipped ' + skippedCount + ' rows without task IDs.';
+    if (failures.length > 0) {
+      msg += ' Failures: ' + failures.length;
+      failures.forEach(function(f) {
+        msg += ' | Row ' + f.row + ' (Task ' + f.taskId + '): ' + f.reason;
+      });
+    }
+    SpreadsheetApp.getUi().alert(msg);
   } else {
-    SpreadsheetApp.getUi().alert('No links generated. ' + skippedCount + ' rows without task IDs.');
+    SpreadsheetApp.getUi().alert('No links generated. ' + skippedCount + ' rows without task IDs.' + (failures.length ? ' Failures: ' + failures.length : ''));
   }
 }
 

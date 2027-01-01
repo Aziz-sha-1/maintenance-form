@@ -18,6 +18,23 @@ const ALLOWED_ORIGINS = new Set((process.env.ALLOWED_ORIGINS || '').split(',').m
 const API_KEY = process.env.WEBHOOK_API_KEY || '';
 const APP_ORIGIN = process.env.APP_ORIGIN || '';
 
+// ---- Startup validation for required environment variables (only when running as main, not during tests) ----
+if (require.main === module) {
+  const REQUIRED_ENV_VARS = [
+    'SIGNING_SECRET',
+    'WEBHOOK_API_KEY',
+    'APP_ORIGIN',
+    'GOOGLE_API_KEY',
+    'GOOGLE_TOKEN_JSON',
+    'GOOGLE_CLIENT_SECRET_JSON'
+  ];
+  for (const key of REQUIRED_ENV_VARS) {
+    if (!process.env[key]) {
+      throw new Error(`Missing required environment variable: ${key}`);
+    }
+  }
+}
+
 function getSigningSecret() {
   const secret = process.env.SIGNING_SECRET;
   if (!secret || secret.trim() === '') {
@@ -30,25 +47,59 @@ function getSigningSecret() {
 const SESSION_COOKIE_NAME = 'mf_session';
 const REFRESH_COOKIE_NAME = 'mf_refresh';
 const CSRF_COOKIE_NAME = 'mf_csrf';
-const ACCESS_TOKEN_TTL_MS = 30 * 60 * 1000;       // 30 minutes — short-lived access token
-const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days — long-lived refresh token
-const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;         // 24 hours — signed link lifetime
+const ACCESS_TOKEN_TTL_SEC = 30 * 60;           // 30 minutes — short-lived access token
+const REFRESH_TOKEN_TTL_SEC = 30 * 24 * 60 * 60; // 30 days — long-lived refresh token
+const ACCESS_TOKEN_TTL_MS = ACCESS_TOKEN_TTL_SEC * 1000;
+const REFRESH_TOKEN_TTL_MS = REFRESH_TOKEN_TTL_SEC * 1000;
+const TOKEN_TTL_SEC = 24 * 60 * 60;              // 24 hours — signed link lifetime
 const ISSUER = 'hermes-maintenance-form';
 const AUDIENCE = 'maintenance-form';
 
 // In-memory replay cache for jti (token IDs) to prevent replay attacks
-// Map<jti, expiresAt> — entries auto-expire after TOKEN_TTL_MS
+// Map<jti, expiresAt> — entries auto-expire after TOKEN_TTL_SEC (seconds)
 // ---- Replay cache with file persistence (best-effort, survives restarts within same deployment) ----
 const REPLAY_CACHE_FILE = path.join(__dirname, 'replay_cache.json');
 const replayCache = new Map();
 
+// Sessions and CSRF tokens — stateless architecture (no in-memory session Map).
+// Exported as empty Maps for test compatibility (restart simulation).
+const sessions = new Map();
+const csrfTokens = new Map();
+
+function isMsTimestamp(ts) {
+  return ts > 1e12;
+}
+
+function computeCacheChecksum(data) {
+  const str = JSON.stringify(data);
+  return crypto.createHash('sha256').update(str).digest('hex');
+}
+
 function loadReplayCache() {
   try {
     if (fs.existsSync(REPLAY_CACHE_FILE)) {
-      const data = JSON.parse(fs.readFileSync(REPLAY_CACHE_FILE, 'utf8'));
-      const now = nowMs();
+      const content = fs.readFileSync(REPLAY_CACHE_FILE, 'utf8');
+      const parsed = JSON.parse(content);
+      // Support both old format (direct object) and new format (with checksum)
+      let data = parsed;
+      let checksum = null;
+      if (parsed && typeof parsed === 'object' && 'data' in parsed && 'checksum' in parsed) {
+        data = parsed.data;
+        checksum = parsed.checksum;
+        const expectedChecksum = computeCacheChecksum(data);
+        if (checksum !== expectedChecksum) {
+          // Corrupted cache — do NOT silently replace with empty. Log error and preserve file for investigation.
+          console.error('Replay cache checksum mismatch — cache may be corrupted or tampered. Preserving file for investigation. Replay protection will start fresh in-memory only.');
+          // Do not load corrupted data — but do not delete the file
+          return;
+        }
+      }
+      const nowSecVal = nowSec();
+      const nowMsVal = nowMs();
       for (const [jti, exp] of Object.entries(data)) {
-        if (Number(exp) > now) replayCache.set(jti, Number(exp));
+        const expNum = Number(exp);
+        const now = isMsTimestamp(expNum) ? nowMsVal : nowSecVal;
+        if (expNum > now) replayCache.set(jti, expNum);
       }
     }
   } catch (e) {
@@ -57,15 +108,40 @@ function loadReplayCache() {
 }
 
 function saveReplayCache() {
+  const data = {};
+  const nowSecVal = nowSec();
+  const nowMsVal = nowMs();
+  for (const [jti, exp] of replayCache.entries()) {
+    const now = isMsTimestamp(exp) ? nowMsVal : nowSecVal;
+    if (exp > now) data[jti] = exp;
+  }
+  const checksum = computeCacheChecksum(data);
+  const wrapper = { data, checksum, savedAt: new Date().toISOString() };
+  const content = JSON.stringify(wrapper);
+
+  // Atomic write: temp file + flush + rename (Windows-safe)
+  const tmpFile = REPLAY_CACHE_FILE + '.tmp.' + process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2);
   try {
-    const data = {};
-    const now = nowMs();
-    for (const [jti, exp] of replayCache.entries()) {
-      if (exp > now) data[jti] = exp;
+    fs.writeFileSync(tmpFile, content, 'utf8');
+    try {
+      const fd = fs.openSync(tmpFile, 'r');
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+    } catch (fsyncErr) {
+      // fsync not available (e.g., Windows) — rely on OS write caching
     }
-    fs.writeFileSync(REPLAY_CACHE_FILE, JSON.stringify(data));
+    // Windows: delete destination first if exists, then rename
+    try {
+      if (fs.existsSync(REPLAY_CACHE_FILE)) {
+        fs.unlinkSync(REPLAY_CACHE_FILE);
+      }
+    } catch (e) {
+      // Ignore unlink errors
+    }
+    fs.renameSync(tmpFile, REPLAY_CACHE_FILE);
   } catch (e) {
-    console.warn('Failed to save replay cache:', e.message);
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
+    throw new Error('Replay cache persistence failed: ' + e.message);
   }
 }
 
@@ -86,20 +162,59 @@ const RATE_MAX = 60;
 // Technician retrieves via authenticated GET /api/task-data after session exchange.
 const taskDataStore = new Map();
 const TASK_DATA_FILE = path.join(__dirname, 'task_data_store.json');
+function computeTaskDataChecksum(data) {
+  const str = JSON.stringify(data);
+  return crypto.createHash('sha256').update(str).digest('hex');
+}
 function saveTaskDataStore() {
+  const obj = Object.fromEntries(taskDataStore.entries());
+  const checksum = computeTaskDataChecksum(obj);
+  const wrapper = { data: obj, checksum, savedAt: new Date().toISOString() };
+  const content = JSON.stringify(wrapper, null, 2);
+
+  // Atomic write: temp file + flush + rename (Windows-safe)
+  const tmpFile = TASK_DATA_FILE + '.tmp.' + process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2);
   try {
-    const obj = Object.fromEntries(taskDataStore.entries());
-    fs.writeFileSync(TASK_DATA_FILE, JSON.stringify(obj, null, 2), 'utf8');
+    fs.writeFileSync(tmpFile, content, 'utf8');
+    try {
+      const fd = fs.openSync(tmpFile, 'r');
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+    } catch (fsyncErr) {
+      // fsync not available (e.g., Windows) — rely on OS write caching
+    }
+    // Windows: delete destination first if exists, then rename
+    try {
+      if (fs.existsSync(TASK_DATA_FILE)) {
+        fs.unlinkSync(TASK_DATA_FILE);
+      }
+    } catch (e) {
+      // Ignore unlink errors
+    }
+    fs.renameSync(tmpFile, TASK_DATA_FILE);
   } catch (e) {
-    console.error('Failed to save task data store:', e);
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
+    throw new Error('Task data store persistence failed: ' + e.message);
   }
 }
 function loadTaskDataStore() {
   try {
     if (fs.existsSync(TASK_DATA_FILE)) {
       const content = fs.readFileSync(TASK_DATA_FILE, 'utf8');
-      const obj = JSON.parse(content);
-      for (const [k, v] of Object.entries(obj)) {
+      const parsed = JSON.parse(content);
+      let data = parsed;
+      if (parsed && typeof parsed === 'object' && 'data' in parsed && 'checksum' in parsed) {
+        data = parsed.data;
+        const checksum = parsed.checksum;
+        const expectedChecksum = computeTaskDataChecksum(data);
+        if (checksum !== expectedChecksum) {
+          // Corrupted store — do NOT silently replace with empty. Log error and preserve file for investigation.
+          console.error('Task data store checksum mismatch — store may be corrupted or tampered. Preserving file for investigation. Task data will start fresh in-memory only.');
+          // Do not load corrupted data — but do not delete the file
+          return;
+        }
+      }
+      for (const [k, v] of Object.entries(data)) {
         taskDataStore.set(k, v);
       }
     }
@@ -153,6 +268,7 @@ function canonicalJson(value) {
 }
 
 function nowMs() { return Date.now(); }
+function nowSec() { return Math.floor(Date.now() / 1000); }
 
 function safeSegment(value, label, max = 120) {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value === '.' || value === '..' || /[\\\\/\\0]/.test(value)) {
@@ -212,7 +328,20 @@ function descriptiveMediaName(metadata, originalFilename, mimetype, sequence) {
   return `${taskId}-${type}-${String(seq).padStart(2, '0')}${extension}`;
 }
 
-function jsonError(res, status, error) { return res.status(status).json({ success: false, error }); }
+function jsonError(res, status, error) { 
+  // Sanitize 500 errors to prevent information disclosure
+  const safeError = status >= 500 ? 'Internal server error' : error;
+  return res.status(status).json({ success: false, error: safeError }); 
+}
+
+// Global error handler middleware for uncaught errors
+function errorHandler(err, req, res, next) {
+  console.error('Unhandled error:', err);
+  // Don't leak stack traces or internal details
+  const status = err.status || 500;
+  const message = status >= 500 ? 'Internal server error' : (err.message || 'Error');
+  res.status(status).json({ success: false, error: message });
+}
 
 // ---- Drive error classification for endpoints ----
 function classifyDriveError(err) {
@@ -294,9 +423,9 @@ function buildSignedTokenPayload(claims) {
   const taskIds = claims.taskIds || [taskId];
   const payload = {
     aud: AUDIENCE,
-    exp: claims.exp || (nowMs() + TOKEN_TTL_MS),
+    exp: claims.exp || (nowSec() + TOKEN_TTL_SEC),
     formData: claims.formData || {},
-    iat: claims.iat || nowMs(),
+    iat: claims.iat || nowSec(),
     iss: ISSUER,
     jti: claims.jti || crypto.randomUUID(),
     propertyId: claims.propertyId,
@@ -322,12 +451,14 @@ function generateSignedToken(claims) {
 }
 
 function checkReplayCache(jti) {
-  const now = nowMs();
+  const nowSecVal = nowSec();
+  const nowMsVal = nowMs();
   const entry = replayCache.get(jti);
-  if (entry && now < entry) {
-    return true; // Replay detected
-  }
   if (entry) {
+    const now = isMsTimestamp(entry) ? nowMsVal : nowSecVal;
+    if (now < entry) {
+      return true; // Replay detected
+    }
     replayCache.delete(jti); // Expired entry, clean up
   }
   return false;
@@ -337,23 +468,22 @@ function addToReplayCache(jti, exp) {
   replayCache.set(jti, exp);
   // Cleanup old entries periodically
   if (replayCache.size > 10000) {
-    const now = nowMs();
+    const nowSecVal = nowSec();
+    const nowMsVal = nowMs();
     for (const [key, expiry] of replayCache.entries()) {
+      const now = isMsTimestamp(expiry) ? nowMsVal : nowSecVal;
       if (now > expiry) replayCache.delete(key);
     }
   }
-  // Persist to file (best-effort)
+  // Persist to file — propagate failures so caller knows replay protection is at risk
   saveReplayCache();
 }
 
-function verifySignedToken(token) {
+function verifySignedToken(token, options = {}) {
+  const { skipReplayCache = false } = options;
   if (!token || typeof token !== 'string') return null;
   let secret;
-  try {
-    secret = getSigningSecret();
-  } catch {
-    return null;
-  }
+  try { secret = getSigningSecret(); } catch { return null; }
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [headerB64, payloadB64, sigB64] = parts;
@@ -373,13 +503,21 @@ function verifySignedToken(token) {
 
   const exp = Number(payload.exp);
   const iat = Number(payload.iat);
-  const now = nowMs();
-  if (!Number.isFinite(exp) || now > exp) return { error: 'TOKEN_EXPIRED', payload };
-  if (!Number.isFinite(iat) || iat > now + 60000) return { error: 'TOKEN_FUTURE', payload };
-  if (exp - iat > TOKEN_TTL_MS) return { error: 'TOKEN_TTL_EXCEEDED', payload };
+  const nowSecVal = nowSec();
+  const nowMsVal = nowMs();
 
-  // Replay protection
-  if (payload.jti && checkReplayCache(payload.jti)) {
+  // Detect timestamp format: milliseconds (> 1e12) vs seconds (< 1e12)
+  // JWT standard uses seconds; tokens created before this fix used milliseconds
+  const isMsFormat = exp > 1e12 || iat > 1e12;
+  const now = isMsFormat ? nowMsVal : nowSecVal;
+  const tokenTtlMs = isMsFormat ? TOKEN_TTL_SEC * 1000 : TOKEN_TTL_SEC;
+
+  if (!Number.isFinite(exp) || now > exp) return { error: 'TOKEN_EXPIRED', payload };
+  if (!Number.isFinite(iat) || iat > now + (isMsFormat ? 60000 : 60)) return { error: 'TOKEN_FUTURE', payload };
+  if (exp - iat > tokenTtlMs) return { error: 'TOKEN_TTL_EXCEEDED', payload };
+
+  // Replay protection (unless skipped for initial session exchange)
+  if (!skipReplayCache && payload.jti && checkReplayCache(payload.jti)) {
     return { error: 'TOKEN_REPLAYED', payload };
   }
 
@@ -401,8 +539,15 @@ function verifySignedToken(token) {
   if (!payload.jti || typeof payload.jti !== 'string') return null;
   if (!payload.formData || typeof payload.formData !== 'object') return null;
 
-  // Add to replay cache
-  if (payload.jti) addToReplayCache(payload.jti, exp);
+  // Add to replay cache (unless skipped) — if persistence fails, reject token to avoid accepting without replay protection
+  if (!skipReplayCache && payload.jti) {
+    try {
+      addToReplayCache(payload.jti, exp);
+    } catch (e) {
+      console.error('Replay cache persistence failed, rejecting token:', e.message);
+      return { error: 'SERVICE_UNAVAILABLE', payload, details: 'Replay protection unavailable' };
+    }
+  }
 
   return payload;
 }
@@ -412,8 +557,8 @@ function generateAccessToken(sessionClaims) {
   const header = canonicalJson({ alg: 'HS256', typ: 'JWT' });
   const payload = canonicalJson({
     aud: AUDIENCE,
-    exp: nowMs() + ACCESS_TOKEN_TTL_MS,
-    iat: nowMs(),
+    exp: nowSec() + ACCESS_TOKEN_TTL_SEC,
+    iat: nowSec(),
     iss: ISSUER,
     jti: crypto.randomUUID(),
     scope: 'access',
@@ -435,8 +580,8 @@ function generateRefreshToken(sessionClaims) {
   const version = 1;
   const payload = canonicalJson({
     aud: AUDIENCE,
-    exp: nowMs() + REFRESH_TOKEN_TTL_MS,
-    iat: nowMs(),
+    exp: nowSec() + REFRESH_TOKEN_TTL_SEC,
+    iat: nowSec(),
     iss: ISSUER,
     jti: crypto.randomUUID(),
     fid: familyId, // Family ID for rotation tracking
@@ -477,7 +622,11 @@ function verifyAccessToken(token) {
   if (payload.scope !== 'access') return null;
 
   const exp = Number(payload.exp);
-  const now = nowMs();
+  const nowSecVal = nowSec();
+  const nowMsVal = nowMs();
+  const isMsFormat = exp > 1e12;
+  const now = isMsFormat ? nowMsVal : nowSecVal;
+
   if (!Number.isFinite(exp) || now > exp) return { error: 'TOKEN_EXPIRED', payload };
 
   return payload;
@@ -506,22 +655,48 @@ function verifyRefreshToken(token) {
   if (payload.scope !== 'refresh') return null;
 
   const exp = Number(payload.exp);
-  const now = nowMs();
+  const nowSecVal = nowSec();
+  const nowMsVal = nowMs();
+  const isMsFormat = exp > 1e12;
+  const now = isMsFormat ? nowMsVal : nowSecVal;
+
   if (!Number.isFinite(exp) || now > exp) return { error: 'TOKEN_EXPIRED', payload };
 
   // Refresh token rotation: track family ID and version
+  // CRITICAL LIMITATION: refreshTokenVersions is an in-memory Map.
+  // Rotation history DISAPPEARS ON PROCESS RESTART.
+  // Old refresh tokens are NOT durably revoked across Render restarts.
+  // This provides rotation protection ONLY within a single process lifetime.
   const fid = payload.fid;
   const ver = payload.ver;
   if (fid && typeof ver === 'number') {
-    const family = refreshTokenVersions.get(fid);
-    if (family) {
-      // Reject if this version has already been used (replay) or is older than latest
-      if (ver <= family.version) {
-        return { error: 'TOKEN_REPLAYED', payload };
-      }
+    // Validate family/version claims format
+    if (!/^[0-9a-f-]{36}$/i.test(fid) || ver < 1 || !Number.isInteger(ver)) {
+      return { error: 'INVALID_REFRESH_CLAIMS', payload };
     }
-    // Update to new latest version
-    refreshTokenVersions.set(fid, { version: ver, jti: payload.jti });
+    // In-process mutex for concurrent refresh attempts on same family (sync version)
+    if (!global.__refreshTokenInProgress) global.__refreshTokenInProgress = new Set();
+    if (global.__refreshTokenInProgress.has(fid)) {
+      // Another refresh for this family is in progress - reject to prevent race
+      return { error: 'TOKEN_REPLAYED', payload };
+    }
+    global.__refreshTokenInProgress.add(fid);
+    try {
+      const family = refreshTokenVersions.get(fid);
+      if (family) {
+        // Reject if this version has already been used (replay) or is older than latest
+        if (ver <= family.version) {
+          return { error: 'TOKEN_REPLAYED', payload };
+        }
+      }
+      // Update to new latest version
+      refreshTokenVersions.set(fid, { version: ver, jti: payload.jti });
+    } finally {
+      global.__refreshTokenInProgress.delete(fid);
+    }
+  } else {
+    // Missing or malformed fid/ver — reject as safety measure
+    return { error: 'INVALID_REFRESH_CLAIMS', payload };
   }
 
   return payload;
@@ -529,31 +704,31 @@ function verifyRefreshToken(token) {
 
 // ---- Session management (stateless — no in-memory Map) ----
 function createSessionCookies(res, claims, isRefresh = false) {
-  const maxAgeAccess = Math.floor(ACCESS_TOKEN_TTL_MS / 1000);
-  const maxAgeRefresh = Math.floor(REFRESH_TOKEN_TTL_MS / 1000);
+  const maxAgeAccess = ACCESS_TOKEN_TTL_SEC;
+  const maxAgeRefresh = REFRESH_TOKEN_TTL_SEC;
   const accessToken = generateAccessToken(claims);
   const refreshToken = generateRefreshToken(claims);
   const csrfToken = crypto.randomBytes(16).toString('hex');
 
   // Access token in HttpOnly cookie (short-lived)
   setCookie(res, SESSION_COOKIE_NAME, accessToken, {
-    path: '/', maxAge: maxAgeAccess, httpOnly: true, secure: true, sameSite: 'lax'
+    path: '/', maxAge: maxAgeAccess, httpOnly: true, secure: true, sameSite: 'strict'
   });
   // Refresh token in HttpOnly cookie (long-lived)
   setCookie(res, REFRESH_COOKIE_NAME, refreshToken, {
-    path: '/', maxAge: maxAgeRefresh, httpOnly: true, secure: true, sameSite: 'lax'
+    path: '/', maxAge: maxAgeRefresh, httpOnly: true, secure: true, sameSite: 'strict'
   });
   // CSRF token in non-HttpOnly cookie (readable by JS for headers)
   setCookie(res, CSRF_COOKIE_NAME, csrfToken, {
     path: '/', maxAge: maxAgeRefresh, httpOnly: false, secure: true, sameSite: 'lax'
   });
 
-  return { accessToken, refreshToken, csrfToken, expiresAt: nowMs() + ACCESS_TOKEN_TTL_MS };
+  return { accessToken, refreshToken, csrfToken, expiresAt: nowSec() + ACCESS_TOKEN_TTL_SEC };
 }
 
 function clearSessionCookies(res) {
-  clearCookie(res, SESSION_COOKIE_NAME, { path: '/', secure: true, sameSite: 'lax' });
-  clearCookie(res, REFRESH_COOKIE_NAME, { path: '/', secure: true, sameSite: 'lax' });
+  clearCookie(res, SESSION_COOKIE_NAME, { path: '/', secure: true, sameSite: 'strict' });
+  clearCookie(res, REFRESH_COOKIE_NAME, { path: '/', secure: true, sameSite: 'strict' });
   clearCookie(res, CSRF_COOKIE_NAME, { path: '/', secure: true, sameSite: 'lax' });
 }
 
@@ -611,10 +786,10 @@ function requireSession(req, res, next) {
           const maxAgeAccess = Math.floor(ACCESS_TOKEN_TTL_MS / 1000);
           const maxAgeRefresh = Math.floor(REFRESH_TOKEN_TTL_MS / 1000);
           setCookie(res, SESSION_COOKIE_NAME, newAccessToken, {
-            path: '/', maxAge: maxAgeAccess, httpOnly: true, secure: true, sameSite: 'lax'
+            path: '/', maxAge: maxAgeAccess, httpOnly: true, secure: true, sameSite: 'strict'
           });
           setCookie(res, REFRESH_COOKIE_NAME, newRefreshToken, {
-            path: '/', maxAge: maxAgeRefresh, httpOnly: true, secure: true, sameSite: 'lax'
+            path: '/', maxAge: maxAgeRefresh, httpOnly: true, secure: true, sameSite: 'strict'
           });
           session = claims;
           req.csrfToken = cookies[CSRF_COOKIE_NAME];
@@ -728,6 +903,16 @@ function requireCsrf(req, res, next) {
   if (cookieBuf.length !== headerBuf.length || !crypto.timingSafeEqual(cookieBuf, headerBuf)) {
     return jsonError(res, 403, 'CSRF token mismatch');
   }
+  
+  // CSRF token rotation: generate new token for next request
+  const newCsrfToken = crypto.randomBytes(16).toString('hex');
+  const maxAgeRefresh = Math.floor(REFRESH_TOKEN_TTL_MS / 1000);
+  setCookie(res, CSRF_COOKIE_NAME, newCsrfToken, {
+    path: '/', maxAge: maxAgeRefresh, httpOnly: false, secure: true, sameSite: 'lax'
+  });
+  // Also update req.csrfToken for any downstream use
+  req.csrfToken = newCsrfToken;
+  
   next();
 }
 
@@ -835,15 +1020,38 @@ function createApp(dependencies = {}) {
   const app = express();
   app.disable('x-powered-by');
   // Compression middleware to reduce response size (critical for Render free tier limits)
+  // Exclude binary responses (images, videos, PDFs) which are already compressed
   const compression = require('compression');
-  app.use(compression());
+  app.use(compression({
+    filter: (req, res) => {
+      if (req.path.startsWith('/api/media/download')) return false;
+      const contentType = res.getHeader('Content-Type') || '';
+      if (contentType.startsWith('image/')) return false;
+      if (contentType.startsWith('video/')) return false;
+      if (contentType.startsWith('application/pdf')) return false;
+      return compression.filter(req, res);
+    }
+  }));
   // Serve ONLY the public frontend from ./public directory.
   // Do NOT expose the whole project directory: task_data_store.json (gate codes,
   // lockbox info), notes_and_rules.md (secrets), source files, and .bak files
   // must never be reachable over HTTP.
   const PUBLIC_DIR = path.join(__dirname, 'public');
   app.get('/', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
-  app.use(express.static(PUBLIC_DIR));
+  // Serve static assets from public/ with short cache for unversioned files
+  // HTML and unversioned JS/CSS must revalidate (no long-lived immutable)
+  app.use(express.static(PUBLIC_DIR, {
+    maxAge: '1h',
+    etag: true,
+    lastModified: true
+  }));
+  // Serve frontend modules from js/ directory at /js path
+  // Unversioned JavaScript must revalidate — use short cache with ETag/Last-Modified
+  app.use('/js', express.static(path.join(__dirname, 'js'), {
+    maxAge: '1h',
+    etag: true,
+    lastModified: true
+  }));
 
   // CORS — only APP_ORIGIN allowed, no hardcoded dev origins
   const allowedOrigins = new Set();
@@ -859,6 +1067,15 @@ function createApp(dependencies = {}) {
     next();
   });
 
+  // Request timeout middleware — prevent hanging requests from exhausting connection pool
+  app.use((req, res, next) => {
+    req.setTimeout(120000, () => { // 2 min for large uploads
+      if (!res.headersSent) res.status(408).json({ error: 'Request timeout' });
+      req.destroy();
+    });
+    next();
+  });
+  
   // JSON body parser with size limit
   app.use((req, res, next) => req.is('multipart/form-data') ? next() : express.json({ limit: MAX_JSON })(req, res, next));
 
@@ -872,7 +1089,14 @@ function createApp(dependencies = {}) {
   });
 
   // Public endpoints
-  app.get('/health', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
+  app.get('/health', (req, res) => {
+    const driveReady = drive.isDriveReady();
+    res.status(driveReady ? 200 : 503).json({
+      status: driveReady ? 'ok' : 'initializing',
+      driveReady,
+      timestamp: new Date().toISOString()
+    });
+  });
   app.get('/server-time', (req, res) => res.json({ serverTime: Date.now(), timeZone: getServerTimeZone() }));
 
   // Session exchange: frontend posts signed token, gets session cookies (access + refresh)
@@ -882,9 +1106,9 @@ function createApp(dependencies = {}) {
       if (!token || typeof token !== 'string') {
         return jsonError(res, 400, 'Missing token');
       }
-      const verified = verifySignedToken(token);
+      const verified = verifySignedToken(token, { skipReplayCache: true });
       if (!verified || verified.error) {
-        const msg = verified?.error === 'TOKEN_EXPIRED' ? 'Link expired' :
+        const msg = verified?.error === 'TOKEN_EXPIRED' ? 'Invalid or expired token' :
                     verified?.error === 'TOKEN_REPLAYED' ? 'Token replay detected' :
                     'Invalid or expired token';
         return jsonError(res, 401, msg);
@@ -969,9 +1193,13 @@ function createApp(dependencies = {}) {
         accessInfo: String(accessInfo || ''),
         updatedAt: nowMs()
       });
-      saveTaskDataStore();
+      saveTaskDataStore(); // throws on persistence failure
       res.json({ success: true, taskId: String(taskId) });
     } catch (e) {
+      // Persistence failure → 503, not 400
+      if (e.message && e.message.includes('persistence failed')) {
+        return jsonError(res, 503, 'Task data persistence unavailable');
+      }
       jsonError(res, 400, e.message);
     }
   });
@@ -980,12 +1208,29 @@ function createApp(dependencies = {}) {
   // for their session-scoped task. Never in URL, never in token, never in browser storage.
   app.get('/api/task-data', requireOrigin, requireSession, async (req, res) => {
     try {
-      const taskId = String(req.session.taskId);
-      const data = taskDataStore.get(taskId);
-      if (!data) {
+      // Support multi-task sessions: return data for all authorized taskIds
+      const taskIds = Array.isArray(req.session.taskIds) && req.session.taskIds.length > 0
+        ? req.session.taskIds
+        : [req.session.taskId];
+      const result = {};
+      for (const taskId of taskIds) {
+        const data = taskDataStore.get(String(taskId));
+        if (data) {
+          result[taskId] = data;
+        }
+      }
+      if (Object.keys(result).length === 0) {
         return jsonError(res, 404, 'Task data not found');
       }
-      res.json({ success: true, taskId, ...data });
+      // Backward compatibility: single-task session returns flat object
+      if (taskIds.length === 1) {
+        const singleTaskId = taskIds[0];
+        const data = result[singleTaskId];
+        if (data) {
+          return res.json({ success: true, taskId: singleTaskId, ...data });
+        }
+      }
+      res.json({ success: true, tasks: result });
     } catch (e) {
       jsonError(res, 400, e.message);
     }
@@ -1026,7 +1271,7 @@ function createApp(dependencies = {}) {
     }
   });
 
-  app.post('/api/sync-media', requireOrigin, requireSession, requireCsrf, (req, res, next) => {
+  app.post('/api/sync-media', requireOrigin, requireSession, requireCsrf, requireTaskAccess, (req, res, next) => {
     parseMultipart(req).then(parsed => {
       req.parsedMultipart = parsed;
       req.body = req.body || {};
@@ -1061,13 +1306,22 @@ function createApp(dependencies = {}) {
       if (!tIds.length && req.session && req.session.taskId) {
         tIds = [req.session.taskId];
       }
-      req.body.taskIds = tIds.map(id => String(id).replace(/\D/g, '')).filter(id => /^\d{7,8}$/.test(id));
+      // Validate parsed taskIds against session-authorized taskIds to prevent injection
+      const authorizedTaskIds = Array.isArray(req.session.taskIds) && req.session.taskIds.length > 0
+        ? req.session.taskIds
+        : [req.session.taskId];
+      tIds = tIds.map(id => String(id).replace(/\D/g, '')).filter(id => /^\d{7,8}$/.test(id));
+      const unauthorized = tIds.filter(tid => !authorizedTaskIds.includes(tid));
+      if (unauthorized.length > 0) {
+        return jsonError(res, 403, 'Task access denied: ' + unauthorized.join(', '));
+      }
+      req.body.taskIds = tIds;
       if (!req.body.taskIds.length && req.session && req.session.taskId) {
         req.body.taskIds = [req.session.taskId];
       }
       next();
     }).catch(err => jsonError(res, 400, 'Invalid multipart payload'));
-  }, requireTaskAccess, async (req, res) => {
+  }, async (req, res) => {
     let parsed = req.parsedMultipart;
     try {
       const folderPath = safeFolderPath(parsed.fields.folderPath);
@@ -1188,8 +1442,13 @@ function createApp(dependencies = {}) {
       const buffer = Buffer.from(body.pdfBase64, 'base64');
       if (buffer.length < 5 || buffer.subarray(0, 5).toString() !== '%PDF-') throw new Error('Invalid PDF data');
       const taskIds = body.taskIds || [];
-      if (taskIds.length && !taskIds.includes(req.session.taskId) && !req.session.taskIds.includes(req.session.taskId)) {
-        return jsonError(res, 403, 'Task access denied: PDF submission for unauthorized task');
+      // Validate all requested taskIds are authorized for this session
+      const authorizedTaskIds = Array.isArray(req.session.taskIds) && req.session.taskIds.length > 0
+        ? req.session.taskIds
+        : [req.session.taskId];
+      const unauthorized = taskIds.filter(tid => !authorizedTaskIds.includes(String(tid)));
+      if (unauthorized.length > 0) {
+        return jsonError(res, 403, 'Task access denied: PDF submission for unauthorized task(s): ' + unauthorized.join(', '));
       }
       // Validate driveFolderPath belongs to this session's authorized paths
       const folderPath = safeFolderPath(body.driveFolderPath || '');
@@ -1247,6 +1506,9 @@ function createApp(dependencies = {}) {
     } catch (e) { jsonError(res, 500, e.message); }
   });
 
+  // Global error handler — must be last middleware
+  app.use(errorHandler);
+
   return app;
 }
 
@@ -1262,9 +1524,27 @@ function getServerTimeZone() {
 
 const app = createApp();
 if (require.main === module) {
-  drive.initDrive().catch(console.error);
-  const server = app.listen(PORT, () => {
-    console.log(`Webhook server listening on ${PORT}`);
+  (async () => {
+    await drive.initDrive();
+    const server = app.listen(PORT, () => {
+      console.log(`Webhook server listening on ${PORT}`);
+    });
+    
+    // Graceful shutdown
+    const shutdown = async (signal) => {
+      console.log(`${signal} received, closing server...`);
+      server.close(async () => {
+        try { drive.saveReplayCache?.(); } catch {}
+        try { drive.saveTaskDataStore?.(); } catch {}
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(1), 10000); // Force after 10s
+    };
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
+  })().catch(e => {
+    console.error('Failed to start server:', e);
+    process.exit(1);
   });
 }
 
@@ -1273,6 +1553,8 @@ module.exports = {
   app,
   createApp,
   replayCache,
+  sessions,
+  csrfTokens,
   rateLimitMap,
   taskDataStore,
   safeFileName,

@@ -22,7 +22,13 @@ function buildMediaFileName(taskId, type, sequence, file) {
 }
 
 async function flushUploadQueue() {
-  if (IS_OFFLINE || isSyncing || uploadQueue.length === 0) return;
+  if (IS_OFFLINE || uploadQueue.length === 0) return;
+  if (isSyncing) {
+    while (isSyncing) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    if (uploadQueue.length === 0) return;
+  }
   isSyncing = true;
   try {
     while (uploadQueue.length > 0) {
@@ -49,7 +55,7 @@ async function uploadBatchParallel(batch) {
   const groups = new Map();
   for (const item of batch) {
     const fp = item.taskId ? (taskFolderPaths.get(String(item.taskId)) || driveFolderPath) : driveFolderPath;
-    if (!groups.has(fp)) groups.set(fp, { folderPath: fp, items: [] });
+    if (!groups.has(fp)) groups.set(fp, { folderPath: fp, items: [], retryItems: [] });
     groups.get(fp).items.push(item);
   }
   function applyResult(item, result) {

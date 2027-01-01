@@ -239,6 +239,65 @@ async function createFolder(parentId, name) {
   return JSON.parse(res.body);
 }
 
+// In-memory mutex for findOrCreateFolder to prevent TOCTOU race conditions
+const __folderMutex = new Map();
+const __folderCache = new Map();
+const __folderWork = new Map(); // stores the in-flight work promise per path
+
+async function findOrCreateFolder(parentPath, name, pathSuffix = '') {
+  const fullPath = [parentPath, pathSuffix].filter(Boolean).join('/');
+  const mutexKey = fullPath + '::' + name;
+  const cacheKey = fullPath + '::' + name;
+  
+  // Return cached result if available
+  if (__folderCache.has(cacheKey)) {
+    return __folderCache.get(cacheKey);
+  }
+  
+  // Check if there's already in-flight work for this path
+  let workPromise = __folderWork.get(mutexKey);
+  if (workPromise) {
+    // Wait for existing work to complete and return its result
+    return workPromise;
+  }
+  
+  // No in-flight work, create it
+  workPromise = (async () => {
+    try {
+      // Resolve parent path to folder ID
+      let parentId;
+      if (parentPath === 'root' || !parentPath) {
+        parentId = await getRootFolderId();
+      } else {
+        parentId = await resolveFolderPath(parentPath);
+        if (!parentId) {
+          parentId = await getRootFolderId();
+        }
+      }
+      
+      // Find existing folder
+      const existing = await findFolderByName(parentId, name);
+      if (existing) {
+        __folderCache.set(cacheKey, existing);
+        return existing;
+      }
+      
+      // Create new folder
+      const created = await createFolder(parentId, name);
+      __folderCache.set(cacheKey, created);
+      return created;
+    } finally {
+      // Clear in-flight work when done
+      __folderWork.delete(mutexKey);
+    }
+  })();
+  
+  // Store work promise for other callers
+  __folderWork.set(mutexKey, workPromise);
+  
+  return workPromise;
+}
+
 async function getRootFolderId() {
   const res = await driveRequest('GET', 'files', null, null, {
     q: "mimeType='application/vnd.google-apps.folder' and name='Maintenance Forms' and 'root' in parents and trashed=false",
@@ -276,14 +335,21 @@ async function initDrive() {
     if (!readCredentials()) {
       initError = initError || 'Failed to read credentials';
       console.error('Google Drive init failed:', initError);
-      return;
+      throw new Error(initError);
     }
     // Verify credentials work by refreshing token
-    await ensureAccessToken();
+    try {
+      await ensureAccessToken();
+    } catch (e) {
+      // Swallow refresh error — leave accessToken null, will retry on first use
+      initError = e.message;
+      console.warn('Google Drive init: token refresh failed, will retry on first use:', e.message);
+    }
     console.log('Google Drive client initialized');
   } catch (e) {
     initError = e.message;
     console.error('Google Drive init failed:', e.message);
+    throw e; // Propagate so caller can decide whether to start server
   }
 }
 
@@ -297,31 +363,53 @@ async function ensureDriveFolder(property, unit, date, taskIds) {
     const rootId = await getRootFolderId();
     let parentId = rootId;
 
-    const propertyFolder = await findFolderByName(parentId, property);
-    parentId = propertyFolder ? propertyFolder.id : (await createFolder(parentId, property)).id;
+    const propertyFolder = await findOrCreateFolder('root', property, '');
+    parentId = propertyFolder.id;
 
     const unitName = `Unit ${unit}`;
-    const unitFolder = await findFolderByName(parentId, unitName);
-    parentId = unitFolder ? unitFolder.id : (await createFolder(parentId, unitName)).id;
+    const unitFolder = await findOrCreateFolder(property, unitName, '');
+    parentId = unitFolder.id;
 
-    const dateFolder = await findFolderByName(parentId, date);
-    parentId = dateFolder ? dateFolder.id : (await createFolder(parentId, date)).id;
+    const dateFolder = await findOrCreateFolder(`${property}/Unit ${unit}`, date, '');
+    parentId = dateFolder.id;
 
-    const tripName = taskIds.length > 0 ? `${taskIds[0]}-Trip1` : 'Trip1';
-    const tripFolder = await findFolderByName(parentId, tripName);
-    let tripId = tripFolder ? tripFolder.id : null;
-    let link = tripFolder ? tripFolder.webViewLink : null;
-    if (!tripId) {
-      const created = await createFolder(parentId, tripName);
-      tripId = created.id;
-      link = created.webViewLink;
+    // Create per-task trip folders for multi-task sessions
+    const folders = [];
+    for (const taskId of taskIds) {
+      const tripName = `${taskId}-Trip1`;
+      const tripFolder = await findOrCreateFolder(`${property}/Unit ${unit}/${date}`, tripName, '');
+      folders.push({
+        taskId,
+        folderId: tripFolder.id,
+        folderPath: `${property}/Unit ${unit}/${date}/${tripName}`,
+        webViewLink: tripFolder.webViewLink,
+        tripNumber: 1
+      });
     }
 
-    const folderPath = `${property}/Unit ${unit}/${date}/${tripName}`;
-    return { success: true, folderId: tripId, folderPath, webViewLink: link };
+    // Backward compatibility: return first task's folder as primary
+    const primary = folders[0] || { folderId: null, folderPath: '', webViewLink: null, tripNumber: 1 };
+    return { 
+      success: true, 
+      folderId: primary.folderId, 
+      folderPath: primary.folderPath, 
+      webViewLink: primary.webViewLink,
+      tripNumber: primary.tripNumber,
+      folders 
+    };
 }
 
-async function uploadFileToDrive(filePath, fileName, folderPath) {
+// In-process upload mutex storage (protects concurrent uploads within this Node process only)
+// Does NOT provide cross-instance exactly-once delivery.
+if (!global.__driveUploadMutex) global.__driveUploadMutex = new Map();
+
+function _validateUploadIds(taskId, tempId) {
+  if (!taskId || typeof taskId !== 'string') throw new Error('Invalid taskId for upload mutex');
+  if (!tempId || typeof tempId !== 'string') throw new Error('Invalid tempId for upload mutex');
+  return `${taskId}:${tempId}`;
+}
+
+async function uploadFileToDrive(filePath, fileName, folderPath, metadata = {}) {
     const folderId = await resolveFolderPath(folderPath);
     const stat = await fsp.stat(filePath);
     const fileSize = stat.size;
@@ -349,37 +437,132 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
 
     const drive = google.drive({ version: 'v3', auth: oauth2Client });
 
-    // Use googleapis multipart upload which handles formatting correctly
-    const fileMetadata = {
-      name: fileName,
-      ...(folderId ? { parents: [folderId] } : {}),
-    };
+    // Idempotency: if tempId provided, search for existing file with same tempId in appProperties
+    // Note: We rely on Drive-side check (appProperties query) as the source of truth.
+    // In-process mutex added — protects concurrent requests within this Node process only.
+    // Does NOT guarantee cross-instance exactly-once delivery.
+    const tempId = metadata?.tempId;
+    const taskId = metadata?.taskId;
+    let mutexKey = null;
+    let mutexReleased = false;
 
-    const media = {
-      mimeType,
-      body: fs.createReadStream(filePath),
-    };
+    if (tempId && taskId) {
+      try {
+        mutexKey = _validateUploadIds(taskId, tempId);
+      } catch (e) {
+        // Invalid IDs — proceed without mutex (will still do Drive-side check)
+        console.warn('[Upload] Invalid mutex IDs, proceeding without mutex:', e.message);
+      }
+    }
 
-    const response = await drive.files.create({
-      resource: fileMetadata,
-      media,
-      fields: 'id,name,webViewLink',
-      uploadType: 'multipart',
-    });
+    // Acquire mutex if we have valid IDs
+    if (mutexKey) {
+      if (!global.__driveUploadMutex.has(mutexKey)) {
+        global.__driveUploadMutex.set(mutexKey, Promise.resolve());
+      }
+      const lockPromise = global.__driveUploadMutex.get(mutexKey);
+      await lockPromise;
+      // Update the mutex to a new promise that will resolve when this operation completes
+      global.__driveUploadMutex.set(mutexKey, (async () => {
+        try {
+          // Search for existing file with this tempId
+          const safeTempId = String(tempId).replace(/'/g, "\\'");
+          const searchResponse = await drive.files.list({
+            q: `'${folderId}' in parents and appProperties has { key='tempId' and value='${safeTempId}' } and trashed=false`,
+            fields: 'files(id,name,webViewLink,appProperties)',
+            spaces: 'drive',
+            pageSize: 1
+          });
+          if (searchResponse.data.files && searchResponse.data.files.length > 0) {
+            const existingFile = searchResponse.data.files[0];
+            // Validate existing match belongs to the expected task
+            const existingTaskId = existingFile.appProperties?.taskId;
+            if (existingTaskId && existingTaskId !== taskId) {
+              console.warn(`[Upload] Found existing file with tempId ${tempId} but different taskId: ${existingTaskId} vs ${taskId}`);
+            }
+            return { success: true, fileId: existingFile.id, webViewLink: existingFile.webViewLink, idempotent: true };
+          }
 
-    return { success: true, fileId: response.data.id, webViewLink: response.data.webViewLink };
+          // No existing file found, create new one with tempId in appProperties
+          const fileMetadata = {
+            name: fileName,
+            ...(folderId ? { parents: [folderId] } : {}),
+            appProperties: { tempId, taskId },
+          };
+
+          const media = {
+            mimeType,
+            body: fs.createReadStream(filePath),
+          };
+
+          const response = await drive.files.create({
+            resource: fileMetadata,
+            media,
+            fields: 'id,name,webViewLink',
+            uploadType: 'multipart',
+          });
+
+          return { success: true, fileId: response.data.id, webViewLink: response.data.webViewLink, idempotent: false };
+        } finally {
+          mutexReleased = true;
+          // Remove completed lock entry
+          global.__driveUploadMutex.delete(mutexKey);
+        }
+      })());
+    } else {
+      // No valid mutex IDs, perform Drive-side check without mutex
+      if (tempId) {
+        const safeTempId = String(tempId).replace(/'/g, "\\'");
+        const searchResponse = await drive.files.list({
+          q: `'${folderId}' in parents and appProperties has { key='tempId' and value='${safeTempId}' } and trashed=false`,
+          fields: 'files(id,name,webViewLink,appProperties)',
+          spaces: 'drive',
+          pageSize: 1
+        });
+        if (searchResponse.data.files && searchResponse.data.files.length > 0) {
+          const existingFile = searchResponse.data.files[0];
+          return { success: true, fileId: existingFile.id, webViewLink: existingFile.webViewLink, idempotent: true };
+        }
+      }
+
+      // No existing file found (or no tempId), create new one with tempId in appProperties
+      const fileMetadata = {
+        name: fileName,
+        ...(folderId ? { parents: [folderId] } : {}),
+        ...(tempId ? { appProperties: { tempId } } : {}),
+      };
+
+      const media = {
+        mimeType,
+        body: fs.createReadStream(filePath),
+      };
+
+      const response = await drive.files.create({
+        resource: fileMetadata,
+        media,
+        fields: 'id,name,webViewLink',
+        uploadType: 'multipart',
+      });
+
+      return { success: true, fileId: response.data.id, webViewLink: response.data.webViewLink, idempotent: false };
+    }
 }
 
 async function batchUploadToDrive(files, folderPath) {
   const results = [];
   for (const file of files) {
     try {
-      const result = await uploadFileToDrive(file.filePath, file.fileName, folderPath);
+      const result = await uploadFileToDrive(file.filePath, file.fileName, folderPath, file.metadata);
       results.push({
         ...result,
         fileId: result.success ? result.fileId : null,
         webViewLink: result.success ? result.webViewLink : null,
       });
+      if (!result.success) {
+        // Stop on first failure — return partial results so frontend can retry only failed items
+        const errorMsg = result.error || 'Upload failed';
+        return { success: false, results, error: errorMsg, partial: true };
+      }
     } catch (e) {
       const info = extractDriveErrorInfo(e);
       results.push({
@@ -389,10 +572,11 @@ async function batchUploadToDrive(files, folderPath) {
         fileId: null,
         webViewLink: null,
       });
+      // Stop on first exception — return partial results
+      return { success: false, results, error: info.message, partial: true };
     }
   }
-  const allSuccess = results.every(r => r.success);
-  return { success: allSuccess, results };
+  return { success: true, results };
 }
 
 async function deleteDriveFile(id) {
@@ -579,6 +763,7 @@ module.exports = {
   initDrive,
   isDriveReady,
   ensureDriveFolder,
+  findOrCreateFolder,
   uploadFileToDrive,
   batchUploadToDrive,
   deleteDriveFile,

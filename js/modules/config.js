@@ -40,8 +40,12 @@ const DEMO_TASKS = [
   { id: '3', title: 'Leak Check — Ceiling Stain Bathroom', trade: 'Plumbing' }
 ];
 
-const tasks = (CONFIG.taskIds.length && CONFIG.taskTitles.length && CONFIG.taskTrades.length)
-  ? CONFIG.taskIds.map((id, i) => ({ id, title: CONFIG.taskTitles[i] || `Task ${id}`, trade: CONFIG.taskTrades[i] || 'General' }))
+const tasks = CONFIG.taskIds.length
+  ? CONFIG.taskIds.map((id, i) => ({
+      id,
+      title: CONFIG.taskTitles[i] || `Task ${id}`,
+      trade: CONFIG.taskTrades[i] || 'General'
+    }))
   : DEMO_TASKS;
 
 // State
@@ -416,9 +420,11 @@ function addDiagnostic(operation, error, details = {}) {
   const entry = document.createElement('div');
   entry.style.cssText = 'padding:8px;border-bottom:1px solid #e5e7eb;background:#fafafa;margin:0 -16px;padding-left:16px;padding-right:16px';
   const time = new Date().toLocaleTimeString();
-  const errMsg = error?.message || error?.toString() || 'Unknown error';
-  const stack = error?.stack ? '\n' + error.stack.split('\n').slice(0, 3).join('\n') : '';
-  entry.innerHTML = `<strong>[${time}] ${operation}</strong><br><span style="color:#b91c1c">${errMsg}</span>${stack ? '<br><span style="color:#6b7280;font-size:10px">' + stack.replace(/\n/g, '<br>') + '</span>' : ''}${details.request ? '<br><span style="color:#374151;font-size:10px">Request: ' + JSON.stringify(details.request).slice(0, 200) + '</span>' : ''}${details.response ? '<br><span style="color:#374151;font-size:10px">Response: ' + JSON.stringify(details.response).slice(0, 200) + '</span>' : ''}`;
+  const errMsg = escapeHtml(error?.message || error?.toString() || 'Unknown error');
+  const stack = error?.stack ? '\n' + escapeHtml(error.stack.split('\n').slice(0, 3).join('\n')) : '';
+  const reqStr = details.request ? '<br><span style="color:#374151;font-size:10px">Request: ' + escapeHtml(JSON.stringify(details.request).slice(0, 200)) + '</span>' : '';
+  const resStr = details.response ? '<br><span style="color:#374151;font-size:10px">Response: ' + escapeHtml(JSON.stringify(details.response).slice(0, 200)) + '</span>' : '';
+  entry.innerHTML = `<strong>[${time}] ${escapeHtml(operation)}</strong><br><span style="color:#b91c1c">${errMsg}</span>${stack ? '<br><span style="color:#6b7280;font-size:10px">' + stack.replace(/\n/g, '<br>') + '</span>' : ''}${reqStr}${resStr}`;
   if (log) log.insertBefore(entry, log.firstChild);
   console.error(`[DIAG] ${operation}:`, error, details);
 }

@@ -3,6 +3,22 @@
 // Keep the camera's native pixel dimensions; reduce JPEG/WebP encoding size only.
 async function compressImageForUpload(file) {
   if (!file?.type?.startsWith('image/') || file.size <= CONFIG.imageCompressionThreshold) return file;
+  
+  // HEIC/HEIF detection - warn and attempt conversion
+  const isHeic = file.type === 'image/heic' || file.type === 'image/heif' || 
+                 /\.heic$/i.test(file.name) || /\.heif$/i.test(file.name);
+  if (isHeic) {
+    console.warn('HEIC/HEIF photo detected — conversion to JPEG may not be supported in all browsers');
+    // Show user warning (non-blocking)
+    try {
+      const warningEl = document.getElementById('mediaCameraError') || document.getElementById('loadingProgress');
+      if (warningEl && !warningEl.textContent.includes('HEIC')) {
+        warningEl.textContent = '⚠️ HEIC photos may not upload — convert to JPEG first';
+        setTimeout(() => { if (warningEl.textContent.includes('HEIC')) warningEl.textContent = ''; }, 10000);
+      }
+    } catch {}
+  }
+  
   let bitmap;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -30,6 +46,9 @@ async function compressImageForUpload(file) {
     return new File([bestBlob], `${baseName}.jpg`, { type: 'image/jpeg', lastModified: file.lastModified || Date.now() });
   } catch (error) {
     console.warn('Image compression skipped; uploading original:', error);
+    if (isHeic) {
+      console.error('HEIC/HEIF compression failed — original HEIC will be uploaded which may exceed Drive limits');
+    }
     return file;
   } finally {
     bitmap?.close?.();
@@ -518,6 +537,10 @@ function deleteLastMediaPhoto() {
 }
 
 async function captureMediaPhoto() {
+  if (!mediaCameraTarget) {
+    console.error('No active camera target — cannot capture photo');
+    return;
+  }
   const video = document.getElementById('mediaCameraPreview');
   if (!mediaCameraStream || !video.videoWidth) return;
   const canvas = document.getElementById('mediaCameraCanvas');

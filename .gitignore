@@ -4,3 +4,12 @@ node_modules/
 *.log
 .DS_Store
 npm-debug.log*
+# Sensitive local files — never commit
+cookies.txt
+replay_cache.json
+task_data_store.json
+*.token
+*.credentials
+*.key
+service-account*.json
+client_secret*.json

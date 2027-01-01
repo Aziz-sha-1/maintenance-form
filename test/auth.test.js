@@ -217,8 +217,8 @@ describe('Authentication — Access Token and Refresh Token', () => {
     // Verify it can be decoded
     const payload = JSON.parse(mod.base64urlDecode(parts[1]).toString());
     assert.strictEqual(payload.scope, 'access');
-    assert.ok(payload.exp > Date.now());
-    assert.ok(payload.exp - payload.iat < 60 * 60 * 1000); // < 1 hour
+    assert.ok(payload.exp > Math.floor(Date.now() / 1000));
+    assert.ok(payload.exp - payload.iat < 60 * 60); // < 1 hour (in seconds)
   });
 
   test('generateRefreshToken produces valid long-lived token', () => {
@@ -229,8 +229,8 @@ describe('Authentication — Access Token and Refresh Token', () => {
     assert.strictEqual(parts.length, 3);
     const payload = JSON.parse(mod.base64urlDecode(parts[1]).toString());
     assert.strictEqual(payload.scope, 'refresh');
-    assert.ok(payload.exp - payload.iat > 20 * 24 * 60 * 60 * 1000); // > 20 days
-    assert.ok(payload.exp - payload.iat <= 31 * 24 * 60 * 60 * 1000); // <= 31 days
+    assert.ok(payload.exp - payload.iat > 20 * 24 * 60 * 60); // > 20 days (in seconds)
+    assert.ok(payload.exp - payload.iat <= 31 * 24 * 60 * 60); // <= 31 days (in seconds)
   });
 
   test('verifyAccessToken accepts valid access token', () => {
@@ -291,7 +291,7 @@ describe('Authentication — Session Cookie Management', () => {
     };
   }
 
-  test('createSessionCookies sets HttpOnly Secure SameSite=Lax cookies', () => {
+  test('createSessionCookies sets HttpOnly Secure SameSite=Strict cookies for session, Lax for CSRF', () => {
     const res = {
       headers: {},
       setHeader(name, value) { this.headers[name] = value; },
@@ -311,7 +311,7 @@ describe('Authentication — Session Cookie Management', () => {
     assert.ok(accessCookie);
     assert.ok(accessCookie.includes('HttpOnly'));
     assert.ok(accessCookie.includes('Secure'));
-    assert.ok(accessCookie.toLowerCase().includes('samesite=lax'));
+    assert.ok(accessCookie.toLowerCase().includes('samesite=strict'));
     assert.ok(accessCookie.includes('Max-Age=1800')); // 30 min
 
     // Check refresh token cookie
@@ -319,10 +319,10 @@ describe('Authentication — Session Cookie Management', () => {
     assert.ok(refreshCookie);
     assert.ok(refreshCookie.includes('HttpOnly'));
     assert.ok(refreshCookie.includes('Secure'));
-    assert.ok(refreshCookie.toLowerCase().includes('samesite=lax'));
+    assert.ok(refreshCookie.toLowerCase().includes('samesite=strict'));
     assert.ok(refreshCookie.includes('Max-Age='));
 
-    // Check CSRF cookie (NOT HttpOnly)
+    // Check CSRF cookie (NOT HttpOnly, SameSite=Lax)
     const csrfCookie = setCookie.find(c => c.startsWith('mf_csrf='));
     assert.ok(csrfCookie);
     assert.ok(!csrfCookie.includes('HttpOnly'));
