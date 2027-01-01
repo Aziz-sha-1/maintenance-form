@@ -186,7 +186,8 @@
     .media-preview-modal { position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0,0,0,.86); }
     .media-preview-image,
     .media-preview-video { display: block; max-width: 100%; max-height: calc(100vh - 32px); object-fit: contain; border-radius: 10px; }
-    .media-preview-close { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,.65); color: white; font-size: 30px; line-height: 1; cursor: pointer; }
+    .media-preview-close { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,.65); color: white; font-size: 30px; line-height: 1; cursor: pointer; z-index: 20; }
+    .media-preview-delete { position: absolute; top: max(12px, env(safe-area-inset-top)); right: calc(max(12px, env(safe-area-inset-right)) + 56px); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(220,38,38,0.85); color: white; font-size: 20px; line-height: 1; cursor: pointer; z-index: 20; display: flex; align-items: center; justify-content: center; }
     .media-preview-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0,0,0,.65); color: white; font-size: 28px; line-height: 1; cursor: pointer; z-index: 10; }
     .media-preview-prev { left: 12px; }
     .media-preview-next { right: 12px; }
@@ -346,6 +347,7 @@
   </div>
 
   <div class="media-preview-modal hidden" id="mediaPreviewModal" role="dialog" aria-modal="true" aria-label="Photo preview" onclick="if (event.target === this) closeMediaPreview()">
+    <button class="media-preview-delete" type="button" aria-label="Delete media item" onclick="deleteCurrentPreviewMedia()" title="Delete item">🗑️</button>
     <button class="media-preview-close" type="button" aria-label="Close photo preview" onclick="closeMediaPreview()">×</button>
     <button id="mediaPreviewPrev" class="media-preview-nav media-preview-prev" onclick="previewPrev()">‹</button>
     <img id="mediaPreviewImage" class="media-preview-image" src="" alt="Preview" style="display:none" />
@@ -1713,9 +1715,8 @@
 
     // ===== THUMBNAIL =====
     function createThumbnail(file, maxSize = 200, quality = 0.7) {
-      // Videos are linked/uploaded as files; use a lightweight tile instead of
-      // trying to decode them as still images (which leaves the promise pending).
-      const videoTile = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="140" viewBox="0 0 200 140"><rect width="200" height="140" rx="12" fill="#e5e7eb"/><path d="M82 38v64l54-32z" fill="#4b5563"/><text x="100" y="125" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#374151">VIDEO</text></svg>');
+      // Modern, professional video thumbnail with dark backdrop and play icon overlay
+      const videoTile = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="140" viewBox="0 0 200 140"><rect width="200" height="140" rx="12" fill="#1e293b"/><circle cx="100" cy="70" r="26" fill="rgba(255,255,255,0.2)"/><path d="M92 56l22 14-22 14V56z" fill="#ffffff"/><text x="100" y="122" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" font-weight="600" fill="#94a3b8">VIDEO RECORDING</text></svg>');
       if (file?.type?.startsWith('video/')) return Promise.resolve(videoTile);
       if (file && !file.type?.startsWith('image/')) {
         const label = (file.name || 'FILE').split('.').pop().replace(/[^a-z0-9]/gi, '').slice(0, 8).toUpperCase() || 'FILE';
@@ -1934,17 +1935,31 @@
       input.click();
     }
 
-    function closeMediaPreview() {
-      const modal = document.getElementById('mediaPreviewModal');
-      const preview = document.getElementById('mediaPreviewImage');
-      const previewVideo = document.getElementById('mediaPreviewVideo');
-      if (!modal || !preview || !previewVideo) return;
-      modal.classList.add('hidden');
-      preview.removeAttribute('src');
-      preview.style.display = 'none';
-      previewVideo.pause();
-      previewVideo.removeAttribute('src');
-      previewVideo.style.display = 'none';
+    function deleteCurrentPreviewMedia() {
+      if (!previewMediaGroup || previewMediaIndex < 0 || previewMediaIndex >= previewMediaGroup.length) return;
+      const media = previewMediaGroup[previewMediaIndex];
+      if (!media) return;
+
+      // Find where this media lives (unitPhoto or taskStates)
+      if (unitPhoto && unitPhoto.tempId === media.tempId) {
+        deleteUnitPhoto();
+        closeMediaPreview();
+        return;
+      }
+
+      for (const [taskId, ts] of Object.entries(taskStates)) {
+        for (const type of ['issue', 'work']) {
+          const arr = type === 'issue' ? ts.issueMedia : ts.workMedia;
+          const idx = arr.findIndex(m => m.tempId === media.tempId);
+          if (idx !== -1) {
+            deleteTaskMedia(taskId, type, media.tempId);
+            closeMediaPreview();
+            return;
+          }
+        }
+      }
+      closeMediaPreview();
+    }
       releasePreviewObjectUrl();
       document.body.style.overflow = '';
     }
