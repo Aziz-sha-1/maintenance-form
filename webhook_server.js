@@ -497,10 +497,15 @@ function requireOrigin(req, res, next) {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
   const origin = req.get('origin');
   const allowed = process.env.APP_ORIGIN ? new Set([process.env.APP_ORIGIN]) : ALLOWED_ORIGINS;
-  if (!origin || !allowed.has(origin)) {
-    return jsonError(res, 403, 'Origin not allowed');
+  if (origin && allowed.has(origin)) {
+    return next();
   }
-  next();
+  // Allow if Origin or Referer matches APP_ORIGIN
+  const referer = req.get('referer');
+  if (process.env.APP_ORIGIN && referer && referer.startsWith(process.env.APP_ORIGIN)) {
+    return next();
+  }
+  return jsonError(res, 403, 'Origin not allowed');
 }
 
 // ---- Legacy signature verification (kept for backward compat) ====
