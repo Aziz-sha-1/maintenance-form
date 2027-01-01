@@ -997,5 +997,46 @@ if (require.main === module) {
 
 // sessions and csrfTokens are exported for test/observability only.
 // They are in-memory and lost on Render restart by design; sessions are
+// Temporary test endpoint - REMOVE AFTER USE
+app.get('/api/test/token', (req, res) => {
+  try {
+    const task_ids = ["12888888", "12888889"];
+    const form_data = {
+      "propertyName": "Grand Palm Apartments",
+      "unitNumber": "204",
+      "techName": "Jane Smith",
+      "taskIds": task_ids,
+      "trade": "Plumbing",
+      "tripNumber": 1
+    };
+    
+    const now = nowMs();
+    const token = generateSignedToken({
+      taskId: task_ids[0],
+      techId: "tech_jane_smith",
+      propertyId: "grand_palm_apt_204",
+      formData: form_data,
+      exp: now + 24 * 60 * 60 * 1000,
+      iat: now
+    });
+    
+    const params = {
+      token: token,
+      taskIds: task_ids.join(','),
+      titles: "Plumbing — Kitchen Sink Leaking|Plumbing — Bathroom Toilet Running",
+      trades: "Plumbing|Plumbing",
+      property: "Grand Palm Apartments",
+      unit: "204",
+      tech: "Jane Smith"
+    };
+    
+    const url = "https://maintenance-form.onrender.com/?" + Object.entries(params).map(([k,v]) => k + "=" + encodeURIComponent(v)).join("&");
+    res.json({ token, url });
+  } catch (err) {
+    console.error('Test token error:', err);
+    res.status(500).json({ error: err.message, stack: err.stack });
+  }
+});
+
 // re-established by re-exchanging a still-valid signed link (no database/Redis).
 module.exports = { app, createApp, sessions, csrfTokens, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName, canonicalJson, generateSignedToken, verifySignedToken };
