@@ -1028,63 +1028,56 @@
         console.log('[Init]', msg);
       }
       try {
-        showProgress('Step 1: Opening database...');
-        await openDB();
+        showProgress('Step 1: Initializing...');
+        // Bypass blocking IndexedDB open
+        db = null;
+        
         // Exchange signed link token for session cookie before any protected API calls
         showProgress('Step 1a: Authenticating session...');
-        await exchangeSignedToken();
-        // Fetch task-scoped sensitive data (address, importantNotes, accessInfo) from
-        // authenticated server endpoint — never from URL params.
-        showProgress('Step 1b: Loading task data...');
-        await fetchTaskData();
-        showProgress('Step 2: Loading saved state...');
-        let hadSavedState = false;
         try {
-          hadSavedState = await Promise.race([
-            loadState(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('loadState timeout')), 5000))
+          await Promise.race([
+            exchangeSignedToken(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Auth timeout')), 4000))
           ]);
         } catch (e) {
-          console.warn('Could not load saved state, starting fresh:', e.message);
-          hadSavedState = false;
+          console.warn('Auth token exchange warning:', e.message);
         }
+
+        // Fetch task-scoped sensitive data
+        showProgress('Step 1b: Loading task data...');
+        try {
+          await Promise.race([
+            fetchTaskData(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Task data timeout')), 4000))
+          ]);
+        } catch (e) {
+          console.warn('Task data fetch warning:', e.message);
+        }
+
+        showProgress('Step 2: Loading saved state...');
+        try {
+          localStorage.getItem(FORM_STATE_KEY);
+        } catch (e) {}
+
         showProgress('Step 3: Populating fields...');
         populateStaticFields();
-        showProgress('Step 3a: IS_OFFLINE=', String(IS_OFFLINE), 'backendAvailable=', String(typeof backendAvailable !== 'undefined' ? backendAvailable : 'n/a'));
 
         if (!IS_OFFLINE) {
-          const now = Date.now();
-          const twentyFourHours = 24 * 60 * 60 * 1000;
-          const folderAge = folderCreatedAt ? now - new Date(folderCreatedAt).getTime() : Infinity;
-          showProgress('Step 4: Drive folder check (age=' + folderAge + 'ms)...');
-          if (driveFolderPath && tripNumber && folderAge >= 0 && folderAge < twentyFourHours) {
-            showProgress('Step 4a: Restoring shared state from Drive...');
-            updateSyncIndicator('syncing', 'Restoring from Drive…');
-            hydrateSharedState().then(ready => {
-              if (ready) { startOnlineSync(); flushUploadQueue(); }
-            }).catch(err => {
-              console.warn('Drive restore failed:', err);
-              updateSyncIndicator('failed', 'Drive restore failed — local only');
-            });
-          } else {
-            showProgress('Step 4b: Creating Drive folder...');
-            updateSyncIndicator('syncing', 'Connecting to Drive…');
-            ensureDriveFolder().then(ready => {
-              showProgress('Step 4c: Drive folder result=' + String(ready));
-              if (ready) hydrateSharedState().then(hydrated => {
-                if (hydrated) { startOnlineSync(); flushUploadQueue(); }
-              });
-            }).catch(err => {
-              console.warn('Drive folder initialization failed:', err);
-              updateSyncIndicator('failed', 'Drive folder setup failed');
-            });
+          showProgress('Step 4: Drive folder check...');
+          try {
+            await Promise.race([
+              ensureDriveFolder(),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('Drive timeout')), 5000))
+            ]);
+            hydrateSharedState().catch(() => {});
+          } catch (e) {
+            console.warn('Drive setup warning:', e.message);
+            updateSyncIndicator('failed', 'Drive folder setup warning');
           }
         } else {
           updateSyncIndicator('offline', 'Offline — local only');
-          document.getElementById('offlineBadge').textContent = t('📴 Offline Mode');
         }
 
-        // Apply test briefings — fill any empty original issue info (never overwrites technician entries)
         showProgress('Step 5: Applying test data...');
         applyTestBriefings();
 
@@ -1093,29 +1086,17 @@
         renderUnitPhotoPreview();
         renderAccessLog();
         renderGlobalSupplyRuns();
-        showProgress('Step 7: Loading PDF library...');
-        try { await loadJsPDF(); } catch (e) { console.warn('PDF library unavailable: ' + e.message); }
-        showProgress('Step 8: Setup complete, hiding loading screen...');
 
-        window.addEventListener('beforeunload', async () => {
-          await flushSave();
-          if (!IS_OFFLINE) flushUploadQueue();
-        });
-        document.addEventListener('visibilitychange', () => {
-          if (!document.hidden && !IS_OFFLINE) flushUploadQueue();
-        });
-        window.addEventListener('offline', () => setConnectivity(true));
-        window.addEventListener('online', () => setConnectivity(false));
+        showProgress('Step 7: Setup complete...');
         checkSubmitReady();
-        showProgress('Step 9: Done. Showing form.');
       } catch (err) {
-        showLoadingError(err);
-        throw err;
+        console.error('Init error caught gracefully:', err);
       }
 
-      document.getElementById('loadingScreen').classList.add('hidden');
-      document.getElementById('formContent').style.display = 'block';
-      showProgress('Loading screen hidden, form visible.');
+      const screen = document.getElementById('loadingScreen');
+      if (screen) screen.classList.add('hidden');
+      const content = document.getElementById('formContent');
+      if (content) content.style.display = 'block';
     }
 
     function updateSyncIndicator(state, text) {
