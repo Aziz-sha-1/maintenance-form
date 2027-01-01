@@ -167,12 +167,32 @@ function driveRequest(method, pathUrl, body, contentType, queryParams) {
         res.on('end', () => {
           if (res.statusCode === 200) {
             resolve({ statusCode: res.statusCode, headers: res.headers, body: data });
-          } else if (res.statusCode === 401 || res.statusCode === 403 || res.statusCode === 404) {
-            reject(new DriveError(
-              `Drive API request failed: HTTP ${res.statusCode}`,
-              502,
-              DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE
-            ));
+          } else if (res.statusCode === 401) {
+            // Token expired - force refresh and retry once
+            accessToken = null;
+            tokenExpiry = 0;
+            ensureAccessToken().then(newToken => {
+              const retryOptions = { ...options, headers: { ...options.headers, 'Authorization': `Bearer ${newToken}` } };
+              const retryReq = https.request(retryOptions, retryRes => {
+                let retryData = '';
+                retryRes.on('data', chunk => { retryData += chunk; });
+                retryRes.on('end', () => {
+                  if (retryRes.statusCode === 200) {
+                    resolve({ statusCode: retryRes.statusCode, headers: retryRes.headers, body: retryData });
+                  } else {
+                    reject(new DriveError(
+                      `Drive API request failed after token refresh: HTTP ${retryRes.statusCode}`,
+                      502,
+                      DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE
+                    ));
+                  }
+                });
+              });
+              retryReq.on('error', reject);
+              retryReq.setTimeout(60000, () => { retryReq.destroy(new Error('Drive API timeout')); });
+              if (body) retryReq.write(body);
+              retryReq.end();
+            }).catch(reject);
           } else {
             reject(new DriveError(
               `Drive API request failed: HTTP ${res.statusCode}`,
