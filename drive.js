@@ -338,6 +338,9 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
     const footerBuf = Buffer.from(footer);
 
     const totalLength = header.length + fileSize + footerBuf.length;
+    
+    // DEBUG: log boundary format
+    console.log('[DEBUG] uploadFileToDrive boundary:', boundary, 'header.length:', header.length, 'fileSize:', fileSize, 'footerBuf.length:', footerBuf.length, 'totalLength:', totalLength);
 
     return new Promise((resolve, reject) => {
       const tokenPromise = folderPath.includes('mock-folder-id') ? Promise.resolve('mock-token') : ensureAccessToken();
