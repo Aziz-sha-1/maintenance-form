@@ -610,18 +610,59 @@ function createApp(dependencies = {}) {
   app.use('/js', express.static(path.join(__dirname, 'js')));
 
   // CORS
-    const allowedOrigins = new Set(ALLOWED_ORIGINS);
-    if (process.env.APP_ORIGIN) allowedOrigins.add(process.env.APP_ORIGIN);
-    app.use((req, res, next) => {
-      const origin = req.get('origin');
-      if (origin && allowedOrigins.has(origin)) res.set('Access-Control-Allow-Origin', origin);
-      res.set('Vary', 'Origin');
-      res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-      res.set('Access-Control-Allow-Headers', 'Content-Type,X-API-Key,X-CSRF-Token');
-      res.set('Access-Control-Allow-Credentials', 'true');
-      if (req.method === 'OPTIONS') return res.sendStatus(origin && allowedOrigins.has(origin) ? 204 : 403);
-      next();
-    });
+      const allowedOrigins = new Set(ALLOWED_ORIGINS);
+      if (process.env.APP_ORIGIN) allowedOrigins.add(process.env.APP_ORIGIN);
+      app.use((req, res, next) => {
+        const origin = req.get('origin');
+        if (origin && allowedOrigins.has(origin)) res.set('Access-Control-Allow-Origin', origin);
+        res.set('Vary', 'Origin');
+        res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+        res.set('Access-Control-Allow-Headers', 'Content-Type,X-API-Key,X-CSRF-Token');
+        res.set('Access-Control-Allow-Credentials', 'true');
+        if (req.method === 'OPTIONS') return res.sendStatus(origin && allowedOrigins.has(origin) ? 204 : 403);
+        next();
+      });
+
+  // Temporary test endpoint - REMOVE AFTER USE
+  app.get('/api/test/token', (req, res) => {
+    try {
+      const task_ids = ["12888888", "12888889"];
+      const form_data = {
+        "propertyName": "Grand Palm Apartments",
+        "unitNumber": "204",
+        "techName": "Jane Smith",
+        "taskIds": task_ids,
+        "trade": "Plumbing",
+        "tripNumber": 1
+      };
+    
+      const now = nowMs();
+      const token = generateSignedToken({
+        taskId: task_ids[0],
+        techId: "tech_jane_smith",
+        propertyId: "grand_palm_apt_204",
+        formData: form_data,
+        exp: now + 24 * 60 * 60 * 1000,
+        iat: now
+      });
+    
+      const params = {
+        token: token,
+        taskIds: task_ids.join(','),
+        titles: "Plumbing — Kitchen Sink Leaking|Plumbing — Bathroom Toilet Running",
+        trades: "Plumbing|Plumbing",
+        property: "Grand Palm Apartments",
+        unit: "204",
+        tech: "Jane Smith"
+      };
+    
+      const url = "https://maintenance-form.onrender.com/?" + Object.entries(params).map(([k,v]) => k + "=" + encodeURIComponent(v)).join("&");
+      res.json({ token, url });
+    } catch (err) {
+      console.error('Test token error:', err);
+      res.status(500).json({ error: err.message, stack: err.stack });
+    }
+  });
 
   // JSON body parser with size limit
   app.use((req, res, next) => req.is('multipart/form-data') ? next() : express.json({ limit: MAX_JSON })(req, res, next));
