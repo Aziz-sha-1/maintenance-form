@@ -1453,43 +1453,22 @@
           return false;
         }
       };
-      const restoreFromDrive = async () => {
-        try {
-          await exchangeSignedToken();
-          // Ensure driveFolderPath is established so syncSharedStateFromDrive can read from Drive
-          if (!driveFolderPath) {
-            const ready = await ensureDriveFolder();
-            if (!ready) return false;
-          }
-          const result = await syncSharedStateFromDrive();
-          if (result.success && result.found) {
-            await hydrateRestoredMedia();
-            return true;
-          }
-          return false;
-        } catch (e) {
-          console.warn('Could not restore from Drive:', e);
-          return false;
+      if (restoreLocal()) return true;
+      try {
+        await exchangeSignedToken();
+        if (!driveFolderPath) {
+          await ensureDriveFolder();
         }
-      };
-      if (!db) {
-        if (restoreLocal()) return true;
-        return restoreFromDrive();
+        const result = await syncSharedStateFromDrive();
+        if (result.success && result.found) {
+          await hydrateRestoredMedia();
+          return true;
+        }
+      } catch (e) {
+        console.warn('Cloud restore skipped:', e);
       }
-      return new Promise(resolve => {
-        let settled = false;
-        const finish = value => { if (!settled) { settled = true; clearTimeout(timeout); resolve(value); } };
-        const timeout = setTimeout(() => { db = null; finish(restoreLocal() ? true : restoreFromDrive()); }, 4000);
-        try {
-          const tx = db.transaction(STORE_NAME, 'readonly');
-          const req = tx.objectStore(STORE_NAME).get(FORM_STATE_KEY);
-          req.onsuccess = () => {
-            if (req.result) { restoreState(req.result); finish(true); }
-            else finish(restoreLocal());
-          };
-          req.onerror = () => { db = null; finish(restoreLocal()); };
-        } catch (e) { db = null; finish(restoreLocal()); }
-      });
+      return false;
+    }
 
       function restoreState(state) {
         if (!state) return;
