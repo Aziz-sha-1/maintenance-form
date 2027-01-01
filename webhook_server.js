@@ -824,7 +824,7 @@ function createApp(dependencies = {}) {
       if (!result.success) {
         cleanup(parsed.files);
         const classified = classifyDriveError(new Error(result.error));
-        return res.status(502).json({ success: false, error: classified.message, classification: classified.classification, files: Array.isArray(result.results) ? result.results : [], results: Array.isArray(result.results) ? result.results : [], partial: Boolean(result.results?.some(item => item.success)) });
+        return res.status(502).json({ success: false, error: classified.message, classification: classified.classification, files: Array.isArray(result.results) ? result.results : [], results: Array.isArray(result.results) ? result.results : [], partial: Boolean(result.results?.some(item => item.success)), serverVersion: '2027-01-01-multipart-fix-v3' });
       }
       cleanup(parsed.files);
       const filesResult = Array.isArray(result.results) ? result.results.map(item => ({ ...item, driveFileId: item.fileId || item.driveFileId || null, driveUrl: item.webViewLink || item.driveUrl || null })) : [];
