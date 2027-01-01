@@ -99,8 +99,11 @@ async function uploadBatchParallel(batch) {
           console.warn('Session exchange skipped for media upload:', e.message);
         }
         const csrfToken = readCookie(CSRF_COOKIE_NAME);
+        // Adaptive timeout: 30s base + 1s per MB, max 10 min
+        const totalBytes = group.items.reduce((sum, item) => sum + (item.file?.size || 0), 0);
+        const timeoutMs = Math.min(600000, 30000 + totalBytes / (1024 * 1024) * 1000);
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 120000); // 2 min per batch
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
         const res = await fetch(CONFIG.syncUrl, {
           method: 'POST',
           credentials: 'include',
