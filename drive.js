@@ -323,7 +323,7 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
     const mimeType = mimeExtensions[ext] || 'application/octet-stream';
 
     // Multipart upload - proper format per Google Drive API
-    const boundary = '----MaintenanceFormBoundary' + Date.now();
+    const boundary = 'MaintenanceFormBoundary' + Date.now();
     const metadata = JSON.stringify({
       name: fileName,
       ...(folderId ? { parents: [folderId] } : {}),
