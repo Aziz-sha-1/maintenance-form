@@ -1896,6 +1896,21 @@
       input.click();
     }
 
+    function closeMediaPreview() {
+      const modal = document.getElementById('mediaPreviewModal');
+      const preview = document.getElementById('mediaPreviewImage');
+      const previewVideo = document.getElementById('mediaPreviewVideo');
+      if (!modal || !preview || !previewVideo) return;
+      modal.classList.add('hidden');
+      preview.removeAttribute('src');
+      preview.style.display = 'none';
+      previewVideo.pause();
+      previewVideo.removeAttribute('src');
+      previewVideo.style.display = 'none';
+      releasePreviewObjectUrl();
+      document.body.style.overflow = '';
+    }
+
     function deleteCurrentPreviewMedia() {
       if (!previewMediaGroup || previewMediaIndex < 0 || previewMediaIndex >= previewMediaGroup.length) return;
       const media = previewMediaGroup[previewMediaIndex];
