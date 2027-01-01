@@ -317,24 +317,30 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
     const stat = await fsp.stat(filePath);
     const fileSize = stat.size;
 
-    // Multipart upload
+    // Determine MIME type from extension
+    const mimeExtensions = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.pdf': 'application/pdf', '.txt': 'text/plain' };
+    const ext = fileName.substring(fileName.lastIndexOf('.')).toLowerCase();
+    const mimeType = mimeExtensions[ext] || 'application/octet-stream';
+
+    // Multipart upload - proper format per Google Drive API
     const boundary = '----MaintenanceFormBoundary' + Date.now();
     const metadata = JSON.stringify({
       name: fileName,
       ...(folderId ? { parents: [folderId] } : {}),
     });
 
-    const parts = [
+    // Build multipart body properly
+    const headerParts = [
       `--${boundary}`,
       'Content-Type: application/json; charset=UTF-8',
       '',
       metadata,
       `--${boundary}`,
-      'Content-Type: application/octet-stream',
+      `Content-Type: ${mimeType}`,
       '',
     ];
-    const header = Buffer.from(parts.join('\r\n') + '\r\n');
-    const footer = Buffer.from(`\r\n--${boundary}--`);
+    const header = Buffer.from(headerParts.join('\r\n') + '\r\n');
+    const footer = Buffer.from(`\r\n--${boundary}--\r\n`);
 
     const totalLength = header.length + fileSize + footer.length;
 
