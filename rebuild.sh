@@ -10,3 +10,5 @@ cat js/modules/config.js \
     > js/app.js
 echo "Rebuilt js/app.js ($(wc -c < js/app.js) bytes)"
 node --check js/app.js && echo "Syntax OK"
+cp js/app.js public/js/app.js
+echo "Copied to public/js/app.js"

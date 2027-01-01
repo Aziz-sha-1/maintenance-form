@@ -3,7 +3,10 @@ const FORM_BASE_URL = 'https://maintenance-form.onrender.com/';
 // Express server base URL for task-scoped sensitive data storage (x-api-key authenticated).
 // Sensitive fields (address, importantNotes, accessInfo) are posted here server-side
 // and never placed in signed tokens or URL query parameters.
-const SERVER_URL = process.env.SERVER_URL || FORM_BASE_URL;
+const SERVER_URL = (() => {
+  const props = PropertiesService.getScriptProperties();
+  return props.getProperty('SERVER_URL') || FORM_BASE_URL;
+})();
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours — must match server TOKEN_TTL_MS
 
 const ISSUER = 'hermes-maintenance-form';
@@ -109,7 +112,7 @@ function generateSignedToken(taskIds, techId, propertyId, formData) {
   const payloadB64 = base64UrlNoPadding(Utilities.newBlob(payload).getBytes());
   const signingInput = headerB64 + '.' + payloadB64;
   const sigBytes = Utilities.computeHmacSha256Signature(signingInput, getSigningSecret());
-  const sigB64 = base64UrlNoPadding(Utilities.newBlob(sigBytes));
+  const sigB64 = base64UrlNoPadding(sigBytes);
 
   return headerB64 + '.' + payloadB64 + '.' + sigB64;
 }
@@ -247,9 +250,11 @@ function generateAllLinks() {
     }
   }
 
-  // Write each link to its correct original row
-  for (const item of linksToWrite) {
-    sheet.getRange(item.row, 13).setValue(item.link); // column M
+  // Batch write all links to column M in a single operation
+  if (linksToWrite.length > 0) {
+    const range = sheet.getRange(2, 13, linksToWrite.length, 1); // column M, starting at row 2
+    const values = linksToWrite.map(item => [item.link]);
+    range.setValues(values);
   }
 
   if (generatedCount > 0) {
@@ -279,8 +284,18 @@ function onOpen() {
 /**
  * Single-purpose web app endpoint: returns a signed link for a given task.
  * DoGet is used so the form can fetch a link via URL if needed.
+ * Locked down to prevent anonymous link minting.
  */
 function doGet(e) {
+  // Require a secret parameter to prevent anonymous access
+  const secret = e.parameter.secret;
+  const props = PropertiesService.getScriptProperties();
+  const expectedSecret = props.getProperty('DOGET_SECRET');
+  if (!expectedSecret || secret !== expectedSecret) {
+    return ContentService.createTextOutput('Unauthorized')
+        .setMimeType(ContentService.MimeType.TEXT);
+  }
+
   const taskId = e.parameter.taskId;
   const techId = e.parameter.techId || '3572565';
   const propertyId = e.parameter.propertyId || '568713';

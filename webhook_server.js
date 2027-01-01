@@ -171,31 +171,7 @@ function saveTaskDataStore() {
   const checksum = computeTaskDataChecksum(obj);
   const wrapper = { data: obj, checksum, savedAt: new Date().toISOString() };
   const content = JSON.stringify(wrapper, null, 2);
-
-  // Atomic write: temp file + flush + rename (Windows-safe)
-  const tmpFile = TASK_DATA_FILE + '.tmp.' + process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2);
-  try {
-    fs.writeFileSync(tmpFile, content, 'utf8');
-    try {
-      const fd = fs.openSync(tmpFile, 'r');
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
-    } catch (fsyncErr) {
-      // fsync not available (e.g., Windows) — rely on OS write caching
-    }
-    // Windows: delete destination first if exists, then rename
-    try {
-      if (fs.existsSync(TASK_DATA_FILE)) {
-        fs.unlinkSync(TASK_DATA_FILE);
-      }
-    } catch (e) {
-      // Ignore unlink errors
-    }
-    fs.renameSync(tmpFile, TASK_DATA_FILE);
-  } catch (e) {
-    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
-    throw new Error('Task data store persistence failed: ' + e.message);
-  }
+  atomicWrite(TASK_DATA_FILE, content);
 }
 function loadTaskDataStore() {
   try {
@@ -293,13 +269,13 @@ function safeFolderPath(value) {
   const trimmed = value.trim();
   if (trimmed.length > 500) throw new Error('Invalid folder path');
   const segs = trimmed.split('/');
-  const bad = segs.some(seg => seg === '..' || seg === '.' || seg.includes('\\\\') || seg.includes('\\0'));
+  const bad = segs.some(seg => seg === '..' || seg === '.' || seg.includes('\\') || seg.includes('\0'));
   if (bad) throw new Error('Invalid folder path');
   return trimmed;
 }
 
 function safeDate(value) {
-  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}(?:-\\d{2})?$/.test(value)) throw new Error('Invalid date');
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}(?:-\d{2})?$/.test(value)) throw new Error('Invalid date');
   return value;
 }
 
@@ -480,7 +456,7 @@ function addToReplayCache(jti, exp) {
 }
 
 function verifySignedToken(token, options = {}) {
-  const { skipReplayCache = false } = options;
+  const { skipReplayCache = false, allowReuse = false } = options;
   if (!token || typeof token !== 'string') return null;
   let secret;
   try { secret = getSigningSecret(); } catch { return null; }
@@ -516,8 +492,9 @@ function verifySignedToken(token, options = {}) {
   if (!Number.isFinite(iat) || iat > now + (isMsFormat ? 60000 : 60)) return { error: 'TOKEN_FUTURE', payload };
   if (exp - iat > tokenTtlMs) return { error: 'TOKEN_TTL_EXCEEDED', payload };
 
-  // Replay protection (unless skipped for initial session exchange)
-  if (!skipReplayCache && payload.jti && checkReplayCache(payload.jti)) {
+  // Replay protection — only for non-session callers (refresh-token rotation families)
+  // Session exchange and browser reloads with same token are legitimate; skipReplayCache=true for those paths
+  if (!skipReplayCache && !allowReuse && payload.jti && checkReplayCache(payload.jti)) {
     return { error: 'TOKEN_REPLAYED', payload };
   }
 
@@ -540,7 +517,7 @@ function verifySignedToken(token, options = {}) {
   if (!payload.formData || typeof payload.formData !== 'object') return null;
 
   // Add to replay cache (unless skipped) — if persistence fails, reject token to avoid accepting without replay protection
-  if (!skipReplayCache && payload.jti) {
+  if (!skipReplayCache && !allowReuse && payload.jti) {
     try {
       addToReplayCache(payload.jti, exp);
     } catch (e) {
@@ -809,7 +786,7 @@ function requireSession(req, res, next) {
   if (!session) {
     const bodyToken = req.body && req.body.token;
     if (bodyToken) {
-      const verified = verifySignedToken(bodyToken);
+      const verified = verifySignedToken(bodyToken, { allowReuse: true });
       if (verified && !verified.error) {
         const payload = verified;
         const claims = {
@@ -1166,7 +1143,7 @@ function createApp(dependencies = {}) {
       setCookie(res, REFRESH_COOKIE_NAME, newRefreshToken, {
         path: '/', maxAge: maxAgeRefresh, httpOnly: true, secure: true, sameSite: 'lax'
       });
-      res.json({ success: true, expiresAt: nowMs() + ACCESS_TOKEN_TTL_MS });
+      res.json({ success: true, expiresAt: nowSec() + ACCESS_TOKEN_TTL_SEC });
     } catch (e) {
       jsonError(res, 400, e.message);
     }
@@ -1480,8 +1457,34 @@ function createApp(dependencies = {}) {
       if (taskId && String(taskId) !== String(req.session.taskId) && !req.session.taskIds.includes(String(taskId))) {
         return jsonError(res, 403, 'Task access denied');
       }
+      // Forward to configured WhatsApp/webhook URL if available
+      const statusWebhookUrl = process.env.STATUS_WEBHOOK_URL;
+      if (!statusWebhookUrl) {
+        return res.json({ success: false, queued: false, error: 'Status webhook not configured' });
+      }
+      const payload = {
+        chatId: body.chatId || CONFIG.chatId,
+        technician: body.technician || req.session.formData?.techName,
+        property: body.property || req.session.formData?.propertyName,
+        address: body.address || req.session.formData?.address,
+        unit: body.unit || req.session.formData?.unitNumber,
+        eventType: body.eventType || 'status_update',
+        payload: body.payload || {},
+        timestamp: new Date().toISOString(),
+        message: body.message || `Status update for task ${req.session.taskId}`
+      };
+      const fetchResp = await fetch(statusWebhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!fetchResp.ok) {
+        return res.status(502).json({ success: false, queued: false, error: `Webhook returned HTTP ${fetchResp.status}` });
+      }
       res.json({ success: true, queued: true, taskId: req.session.taskId });
-    } catch (e) { jsonError(res, 400, e.message); }
+    } catch (e) {
+      return res.status(502).json({ success: false, queued: false, error: e.message });
+    }
   });
 
   app.post('/api/translate', requireOrigin, requireSession, requireCsrf, async (req, res) => {

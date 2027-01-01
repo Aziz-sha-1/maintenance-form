@@ -243,15 +243,35 @@ async function createFolder(parentId, name) {
 const __folderMutex = new Map();
 const __folderCache = new Map();
 const __folderWork = new Map(); // stores the in-flight work promise per path
+const FOLDER_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+function setFolderCache(path, folder) {
+  __folderCache.set(path, { folder, ts: Date.now() });
+}
+
+function getFolderCache(path) {
+  const entry = __folderCache.get(path);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > FOLDER_CACHE_TTL_MS) {
+    __folderCache.delete(path);
+    return null;
+  }
+  return entry.folder;
+}
+
+function evictFolderCache(path) {
+  __folderCache.delete(path);
+}
 
 async function findOrCreateFolder(parentPath, name, pathSuffix = '') {
   const fullPath = [parentPath, pathSuffix].filter(Boolean).join('/');
   const mutexKey = fullPath + '::' + name;
   const cacheKey = fullPath + '::' + name;
   
-  // Return cached result if available
-  if (__folderCache.has(cacheKey)) {
-    return __folderCache.get(cacheKey);
+  // Return cached result if available and not expired
+  const cached = getFolderCache(cacheKey);
+  if (cached) {
+    return cached;
   }
   
   // Check if there's already in-flight work for this path
@@ -278,14 +298,18 @@ async function findOrCreateFolder(parentPath, name, pathSuffix = '') {
       // Find existing folder
       const existing = await findFolderByName(parentId, name);
       if (existing) {
-        __folderCache.set(cacheKey, existing);
+        setFolderCache(cacheKey, existing);
         return existing;
       }
       
       // Create new folder
       const created = await createFolder(parentId, name);
-      __folderCache.set(cacheKey, created);
+      setFolderCache(cacheKey, created);
       return created;
+    } catch (e) {
+      // Evict cache on error (especially 404/not-found)
+      evictFolderCache(cacheKey);
+      throw e;
     } finally {
       // Clear in-flight work when done
       __folderWork.delete(mutexKey);
@@ -374,16 +398,41 @@ async function ensureDriveFolder(property, unit, date, taskIds) {
     parentId = dateFolder.id;
 
     // Create per-task trip folders for multi-task sessions
+    // Resolve existing trip numbers and increment
     const folders = [];
     for (const taskId of taskIds) {
-      const tripName = `${taskId}-Trip1`;
+      // Check existing trip folders for this task
+      let tripNumber = 1;
+      const existingTripFolders = await findFolderByName(parentId, `${taskId}-Trip`);
+      // Actually we need to search for all Trip folders for this task
+      const searchRes = await driveRequest('GET', 'files', null, null, {
+        q: `mimeType='application/vnd.google-apps.folder' and name contains '${taskId}-Trip' and '${parentId}' in parents and trashed=false`,
+        fields: 'files(id, name, webViewLink)',
+        spaces: 'drive',
+        pageSize: 10
+      });
+      if (searchRes.statusCode === 200) {
+        const files = JSON.parse(searchRes.body).files || [];
+        if (files.length > 0) {
+          // Find the highest trip number
+          for (const f of files) {
+            const match = f.name.match(new RegExp(`${taskId}-Trip(\\d+)`));
+            if (match) {
+              const num = parseInt(match[1], 10);
+              if (num >= tripNumber) tripNumber = num + 1;
+            }
+          }
+        }
+      }
+
+      const tripName = `${taskId}-Trip${tripNumber}`;
       const tripFolder = await findOrCreateFolder(`${property}/Unit ${unit}/${date}`, tripName, '');
       folders.push({
         taskId,
         folderId: tripFolder.id,
         folderPath: `${property}/Unit ${unit}/${date}/${tripName}`,
         webViewLink: tripFolder.webViewLink,
-        tripNumber: 1
+        tripNumber
       });
     }
 
@@ -559,9 +608,8 @@ async function batchUploadToDrive(files, folderPath) {
         webViewLink: result.success ? result.webViewLink : null,
       });
       if (!result.success) {
-        // Stop on first failure — return partial results so frontend can retry only failed items
-        const errorMsg = result.error || 'Upload failed';
-        return { success: false, results, error: errorMsg, partial: true };
+        // Continue with remaining files instead of aborting
+        console.warn(`Upload failed for ${file.fileName}: ${result.error || 'Upload failed'}`);
       }
     } catch (e) {
       const info = extractDriveErrorInfo(e);
@@ -572,11 +620,11 @@ async function batchUploadToDrive(files, folderPath) {
         fileId: null,
         webViewLink: null,
       });
-      // Stop on first exception — return partial results
-      return { success: false, results, error: info.message, partial: true };
+      console.warn(`Upload exception for ${file.fileName}: ${info.message}`);
     }
   }
-  return { success: true, results };
+  const allSucceeded = results.every(r => r.success);
+  return { success: allSucceeded, results, partial: results.some(r => !r.success) };
 }
 
 async function deleteDriveFile(id) {
@@ -726,6 +774,8 @@ async function writeSharedState(folderPath, state, expectedModifiedTime) {
         }).catch(reject);
       });
       if (res.statusCode !== 200) return { success: false, error: `Update failed: ${res.statusCode} ${res.body}` };
+      const parsed = JSON.parse(res.body);
+      return { success: true, fileId: parsed.id, modifiedTime: parsed.modifiedTime };
     } else {
       const res = await new Promise((resolve, reject) => {
         const token = ensureAccessToken().then(t => {
@@ -752,8 +802,9 @@ async function writeSharedState(folderPath, state, expectedModifiedTime) {
         }).catch(reject);
       });
       if (res.statusCode !== 200) return { success: false, error: `Create failed: ${res.statusCode} ${res.body}` };
+      const parsed = JSON.parse(res.body);
+      return { success: true, fileId: parsed.id, modifiedTime: parsed.modifiedTime };
     }
-    return { success: true };
   } catch (e) {
     return { success: false, ...extractDriveErrorInfo(e) };
   }

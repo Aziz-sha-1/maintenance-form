@@ -16,10 +16,16 @@ async function queueUpload(file, taskId, type, metadata) {
 
 function buildMediaFileName(taskId, type, sequence, file) {
   const mimeExtensions = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'application/pdf': '.pdf' };
-  const extension = mimeExtensions[file?.type] || ((file?.name || '').match(/\\.[a-z0-9]{1,8}$/i) || [''])[0].toLowerCase();
+  const extension = mimeExtensions[file?.type] || ((file?.name || '').match(/\.[a-z0-9]{1,8}$/i) || [''])[0].toLowerCase();
   const safeType = String(type || 'media').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'media';
-  return `${String(taskId).replace(/[^0-9]/g, '')}-${safeType}-${String(sequence).padStart(2, '0')}${extension}`;
+  // Use per-task monotonic sequence numbers instead of batch index
+  const taskSeq = taskSequenceNumbers.get(String(taskId)) || 1;
+  taskSequenceNumbers.set(String(taskId), taskSeq + 1);
+  return `${String(taskId).replace(/[^0-9]/g, '')}-${safeType}-${String(taskSeq).padStart(2, '0')}${extension}`;
 }
+
+// Per-task monotonic sequence numbers for media filenames
+const taskSequenceNumbers = new Map();
 
 async function flushUploadQueue() {
   if (IS_OFFLINE || uploadQueue.length === 0) return;
@@ -99,11 +105,6 @@ async function uploadBatchParallel(batch) {
       });
       let data = null;
       try {
-        try {
-          await exchangeSignedToken();
-        } catch (e) {
-          console.warn('Session exchange skipped for media upload:', e.message);
-        }
         const csrfToken = readCookie(CSRF_COOKIE_NAME);
         // Adaptive timeout: 30s base + 1s per MB, max 10 min
         const totalBytes = group.items.reduce((sum, item) => sum + (item.file?.size || 0), 0);
@@ -120,7 +121,22 @@ async function uploadBatchParallel(batch) {
         clearTimeout(timeout);
         const bodyText = await res.text();
         try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
-        if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
+        if (res.status === 401) {
+          // 401 retry - exchange token and retry
+          const exchanged = await exchangeSignedToken();
+          if (exchanged) {
+            const res2 = await fetch(CONFIG.syncUrl, {
+              method: 'POST',
+              credentials: 'include',
+              body: formData,
+              headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
+              signal: controller.signal
+            });
+            const bodyText2 = await res2.text();
+            try { data = JSON.parse(bodyText2); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText2.slice(0, 200) }; }
+          }
+        }
+        if (!res.ok && data?.error) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error}`);
         if (!data || typeof data !== 'object') throw new Error('Upload server returned an invalid response');
         const results = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
         const resultsByTempId = new Map(results.filter(r => r.tempId).map(r => [r.tempId, r]));
@@ -201,12 +217,6 @@ function saveStatusRetryQueue(queue) {
   try { localStorage.setItem(STATUS_RETRY_KEY, JSON.stringify(queue.slice(-50))); } catch (_) {}
 }
 async function postStatus(body) {
-  // Ensure session cookies exist so requireCsrf can validate
-  try {
-    await exchangeSignedToken();
-  } catch (e) {
-    console.warn('postStatus: session exchange skipped:', e.message);
-  }
   const csrfToken = readCookie(CSRF_COOKIE_NAME);
   const headers = { 'Content-Type': 'application/json' };
   if (csrfToken) headers['x-csrf-token'] = csrfToken;
@@ -216,6 +226,21 @@ async function postStatus(body) {
     headers,
     body: JSON.stringify(body)
   });
+  if (response.status === 401) {
+    const exchanged = await exchangeSignedToken();
+    if (exchanged) {
+      const res2 = await fetch(CONFIG.statusUrl, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify(body)
+      });
+      if (!res2.ok) throw new Error(`Status notification HTTP ${res2.status}`);
+      const result = await res2.json();
+      if (result.success !== true || result.queued !== true) throw new Error('Status notification was not queued');
+      return result;
+    }
+  }
   if (!response.ok) throw new Error(`Status notification HTTP ${response.status}`);
   const result = await response.json();
   if (result.success !== true || result.queued !== true) throw new Error('Status notification was not queued');
@@ -237,6 +262,8 @@ function sendStatus(eventType, payload = {}) {
     console.warn('Status notification skipped: missing chatId', eventType);
     return;
   }
+  // Include top-level taskId for tracking
+  const primaryTaskId = Array.isArray(CONFIG.taskIds) && CONFIG.taskIds.length > 0 ? CONFIG.taskIds[0] : null;
   const messages = {
     unit_photo: `📍 *Technician at unit* — ${CONFIG.techName || 'Tech'} arrived at ${CONFIG.address} Unit ${CONFIG.unitNumber}`,
     access_gained: `🔓 *Access gained* — ${CONFIG.techName || 'Tech'} entered ${CONFIG.address} Unit ${CONFIG.unitNumber} (tenant answered)`,
@@ -245,7 +272,8 @@ function sendStatus(eventType, payload = {}) {
     task_start: `▶️ *Task started* — ${payload.title || 'Task'} at ${CONFIG.address} Unit ${CONFIG.unitNumber}`,
     task_stop: `⏹️ *Task paused* — ${payload.title || 'Task'} at ${CONFIG.address} Unit ${CONFIG.unitNumber} (${Math.round((payload.elapsed||0)/60000)} min)`,
     supply_run_start: `📦 *Supply run* — ${CONFIG.techName || 'Tech'} went for supplies (${payload.title || ''})`,
-    supply_run_end: `📦 *Supply run complete* — ${CONFIG.techName || 'Tech'} returned from supplies`
+    supply_run_end: `📦 *Supply run complete* — ${CONFIG.techName || 'Tech'} returned from supplies`,
+    awaiting_access: `⏳ *Awaiting access* — ${CONFIG.techName || 'Tech'} at ${CONFIG.address} Unit ${CONFIG.unitNumber}, waiting for tenant`
   };
   const message = messages[eventType] || `${eventType} at ${CONFIG.address} Unit ${CONFIG.unitNumber}`;
   const body = {
@@ -257,7 +285,8 @@ function sendStatus(eventType, payload = {}) {
     eventType,
     payload,
     timestamp: formatTimestamp(now()),
-    message
+    message,
+    taskId: primaryTaskId
   };
   if (IS_OFFLINE) {
     const queue = loadStatusRetryQueue();

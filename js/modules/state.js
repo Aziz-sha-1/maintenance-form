@@ -26,8 +26,8 @@ async function init() {
   }
   try {
     showProgress('Step 1: Initializing...');
-    // Bypass blocking IndexedDB open
-    db = null;
+    // Open IndexedDB for offline persistence
+    await openDB();
     
     // Exchange signed link token for session cookie before any protected API calls
     showProgress('Step 1a: Authenticating session...');
@@ -52,9 +52,11 @@ async function init() {
     }
 
     showProgress('Step 2: Loading saved state...');
-    try {
-      localStorage.getItem(FORM_STATE_KEY);
-    } catch (e) {}
+    // Try to restore local state first (IndexedDB or localStorage)
+    const localRestored = await loadState();
+    if (!localRestored) {
+      console.log('[Init] No local state found, starting fresh');
+    }
 
     showProgress('Step 3: Populating fields...');
     populateStaticFields();
@@ -268,11 +270,10 @@ async function syncSharedStateFromDrive() {
     const localTime = sharedStateSavedAt;
     sharedStateModifiedTime = result.modifiedTime || null;
     
-    // Smart sync: compute local state hash and compare with Drive ETag
-    const localHash = await computeLocalStateHash();
-    if (result.etag && localHash === result.etag) {
-      console.log('[Drive Restore] Local state hash matches Drive ETag \u2014 skipping restore');
-      return { success: true, found: true, newer: false, skipped: true, hashMatch: true };
+    // Compare timestamps/modifiedTime instead of ETag hash
+    if (result.modifiedTime && localTime && localTime >= Date.parse(result.modifiedTime)) {
+      console.log('[Drive Restore] Local state timestamp >= Drive modifiedTime — skipping restore');
+      return { success: true, found: true, newer: false, skipped: true, timestampMatch: true };
     }
     
     if (!Number.isFinite(remoteTime) || remoteTime <= localTime) {

@@ -329,7 +329,7 @@ async function translateTextViaAPI(text, targetLang = 'es', sourceLang = 'en') {
     } catch (e) {
       console.warn('Translation: session exchange skipped:', e.message);
     }
-    const resp = await fetch(CONFIG.webhookUrl.replace(/\/+$/, '') + '/api/translate', {
+    const resp = await fetch('/api/translate', {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -536,12 +536,22 @@ async function fetchTaskData() {
       throw new Error(body.error || `fetchTaskData failed HTTP ${res.status}`);
     }
     const data = await res.json();
-    if (data.taskId && Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(data.taskId)) {
-      CONFIG.taskIds.push(data.taskId);
+    // Support both single-task (flat) and multi-task (nested) response formats
+    if (data.tasks && typeof data.tasks === 'object') {
+      // Multi-task: pick the primary task (first in CONFIG.taskIds)
+      const primaryTaskId = Array.isArray(CONFIG.taskIds) && CONFIG.taskIds.length > 0 ? CONFIG.taskIds[0] : null;
+      const taskData = primaryTaskId && data.tasks[primaryTaskId] ? data.tasks[primaryTaskId] : null;
+      if (taskData) {
+        CONFIG.address = taskData.address || '';
+        CONFIG.importantNotes = taskData.importantNotes || '';
+        CONFIG.accessInfo = taskData.accessInfo || '';
+      }
+    } else if (data.taskId) {
+      // Single-task (flat) format - backward compatibility
+      CONFIG.address = data.address || '';
+      CONFIG.importantNotes = data.importantNotes || '';
+      CONFIG.accessInfo = data.accessInfo || '';
     }
-    CONFIG.address = data.address || '';
-    CONFIG.importantNotes = data.importantNotes || '';
-    CONFIG.accessInfo = data.accessInfo || '';
     // Populate readonly display fields
     const addrDisplay = document.getElementById('addressDisplay');
     const addrInput = document.getElementById('address');

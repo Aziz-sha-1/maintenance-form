@@ -144,10 +144,6 @@ async function generatePDF() {
       return [String(text)];
     };
 
-    const escapeHtml = (str) => {
-      return String(str).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    };
-
     // ----- Collect data once -----
     let totalMinutes = 0;
     let completedCount = 0;
@@ -671,7 +667,8 @@ async function generatePDF() {
       doc.setFont('helvetica', 'bold');
       const folderName = driveFolderPath.split('/').pop();
       doc.text(folderName, margin + 62, y);
-      const folderId = driveFolderId || driveFolderPath.split('/').pop();
+      // Use folder ID from server response if available, otherwise use folder path segment
+      const folderId = (typeof window.driveFolderId !== 'undefined' && window.driveFolderId) || driveFolderPath.split('/').pop();
       const driveUrl = 'https://drive.google.com/drive/folders/' + folderId;
       const textWidth = doc.getTextWidth(folderName);
       doc.link(margin + 62, y - 3, textWidth + 6, 10, { url: driveUrl });

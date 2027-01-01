@@ -40,8 +40,12 @@ const DEMO_TASKS = [
   { id: '3', title: 'Leak Check — Ceiling Stain Bathroom', trade: 'Plumbing' }
 ];
 
-const tasks = (CONFIG.taskIds.length && CONFIG.taskTitles.length && CONFIG.taskTrades.length)
-  ? CONFIG.taskIds.map((id, i) => ({ id, title: CONFIG.taskTitles[i] || `Task ${id}`, trade: CONFIG.taskTrades[i] || 'General' }))
+const tasks = CONFIG.taskIds.length
+  ? CONFIG.taskIds.map((id, i) => ({
+      id,
+      title: CONFIG.taskTitles[i] || `Task ${id}`,
+      trade: CONFIG.taskTrades[i] || 'General'
+    }))
   : DEMO_TASKS;
 
 // State
@@ -325,7 +329,7 @@ async function translateTextViaAPI(text, targetLang = 'es', sourceLang = 'en') {
     } catch (e) {
       console.warn('Translation: session exchange skipped:', e.message);
     }
-    const resp = await authenticatedFetch(CONFIG.webhookUrl.replace(/\/+$/, '') + '/api/translate', {
+    const resp = await fetch('/api/translate', {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -416,9 +420,11 @@ function addDiagnostic(operation, error, details = {}) {
   const entry = document.createElement('div');
   entry.style.cssText = 'padding:8px;border-bottom:1px solid #e5e7eb;background:#fafafa;margin:0 -16px;padding-left:16px;padding-right:16px';
   const time = new Date().toLocaleTimeString();
-  const errMsg = error?.message || error?.toString() || 'Unknown error';
-  const stack = error?.stack ? '\n' + error.stack.split('\n').slice(0, 3).join('\n') : '';
-  entry.innerHTML = `<strong>[${time}] ${operation}</strong><br><span style="color:#b91c1c">${errMsg}</span>${stack ? '<br><span style="color:#6b7280;font-size:10px">' + stack.replace(/\n/g, '<br>') + '</span>' : ''}${details.request ? '<br><span style="color:#374151;font-size:10px">Request: ' + JSON.stringify(details.request).slice(0, 200) + '</span>' : ''}${details.response ? '<br><span style="color:#374151;font-size:10px">Response: ' + JSON.stringify(details.response).slice(0, 200) + '</span>' : ''}`;
+  const errMsg = escapeHtml(error?.message || error?.toString() || 'Unknown error');
+  const stack = error?.stack ? '\n' + escapeHtml(error.stack.split('\n').slice(0, 3).join('\n')) : '';
+  const reqStr = details.request ? '<br><span style="color:#374151;font-size:10px">Request: ' + escapeHtml(JSON.stringify(details.request).slice(0, 200)) + '</span>' : '';
+  const resStr = details.response ? '<br><span style="color:#374151;font-size:10px">Response: ' + escapeHtml(JSON.stringify(details.response).slice(0, 200)) + '</span>' : '';
+  entry.innerHTML = `<strong>[${time}] ${escapeHtml(operation)}</strong><br><span style="color:#b91c1c">${errMsg}</span>${stack ? '<br><span style="color:#6b7280;font-size:10px">' + stack.replace(/\n/g, '<br>') + '</span>' : ''}${reqStr}${resStr}`;
   if (log) log.insertBefore(entry, log.firstChild);
   console.error(`[DIAG] ${operation}:`, error, details);
 }
@@ -461,9 +467,8 @@ function getProtectedRequestOptions(options = {}) {
   return opts;
 }
 
-// Exchange a signed link token for session cookies (access + refresh), then strip the token
+// Exchange a signed link token for a session cookie, then strip the token
 // from the browser URL so it is not logged in history/referrers.
-// Returns true on success, false on failure.
 async function exchangeSignedToken() {
   const params = new URLSearchParams(window.location.search);
   let token = params.get('token');
@@ -481,39 +486,29 @@ async function exchangeSignedToken() {
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      if (res.status === 401 && (body.error === 'Link expired' || body.error === 'Token replay detected')) {
+      // Handle expired link specifically
+      if (res.status === 401 && body.error === 'Link expired') {
+        // Clear stale token
         try { localStorage.removeItem('mf_signed_token'); } catch {}
         const cleanParams = new URLSearchParams(window.location.search);
         cleanParams.delete('token');
         window.history.replaceState({}, document.title, window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : ''));
-        const msg = body.error === 'Token replay detected'
-          ? 'This link has already been used. Please request a new one.'
-          : 'This link has expired. Please request a new one.';
-        showLoadingError(msg);
+        showLoadingError('This link has expired. Please request a new one.');
         return false;
       }
       throw new Error(body.error || `Session exchange failed HTTP ${res.status}`);
     }
     const data = await res.json();
-    // Update CONFIG with multi-task support from server response
-    if (data.taskIds && Array.isArray(data.taskIds)) {
-      CONFIG.taskIds = data.taskIds;
-    } else if (data.taskId) {
-      CONFIG.taskIds = [data.taskId];
+    if (data.taskId && Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(data.taskId)) {
+      CONFIG.taskIds.push(data.taskId);
     }
     if (data.formData) {
       if (data.formData.propertyName) CONFIG.propertyName = data.formData.propertyName;
       if (data.formData.unitNumber) CONFIG.unitNumber = data.formData.unitNumber;
       if (data.formData.techName) CONFIG.techName = data.formData.techName;
-      if (data.formData.taskTitles) CONFIG.taskTitles = data.formData.taskTitles;
-      if (data.formData.taskTrades) CONFIG.taskTrades = data.formData.taskTrades;
     }
     // Persist token so subsequent visits (without ?token= URL param) can re-establish session
     try { localStorage.setItem('mf_signed_token', token); } catch {}
-    // Strip token from URL after successful exchange
-    const cleanParams = new URLSearchParams(window.location.search);
-    cleanParams.delete('token');
-    window.history.replaceState({}, document.title, window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : ''));
     return true;
   } catch (e) {
     console.error('Signed token exchange failed:', e.message);
@@ -522,79 +517,16 @@ async function exchangeSignedToken() {
   }
 }
 
-// Refresh access token using refresh cookie (called automatically on 401)
-// Returns true if refresh succeeded and request can be retried
-async function refreshAccessToken() {
-  try {
-    const res = await fetch('/api/auth/refresh', {
-      method: 'POST',
-      credentials: 'include'
-    });
-    if (!res.ok) return false;
-    const data = await res.json();
-    return data.success === true;
-  } catch {
-    return false;
-  }
-}
-
-// Fallback for stateless clients (Incognito): re-exchange signed token for new session
-async function reExchangeSignedToken() {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    let token = params.get('token');
-    if (!token) {
-      try { token = localStorage.getItem('mf_signed_token'); } catch {}
-    }
-    if (!token) return false;
-    const res = await fetch('/api/auth/session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-      credentials: 'include'
-    });
-    if (!res.ok) return false;
-    const data = await res.json();
-    return data.success === true;
-  } catch {
-    return false;
-  }
-}
-
-// Wrapper for authenticated API calls that handles token refresh on 401
-async function authenticatedFetch(url, options = {}) {
-  const opts = {
-    ...options,
-    credentials: 'include',
-    headers: {
-      ...(options.headers || {}),
-      ...(getProtectedRequestOptions().headers || {})
-    }
-  };
-  let res = await fetch(url, opts);
-  if (res.status === 401) {
-    // Try to refresh access token (cookie-based)
-    const refreshed = await refreshAccessToken();
-    if (refreshed) {
-      // Retry the original request with new access token
-      res = await fetch(url, opts);
-    } else {
-      // No refresh cookie (Incognito or expired) - try re-exchanging signed token
-      const reExchanged = await reExchangeSignedToken();
-      if (reExchanged) {
-        res = await fetch(url, opts);
-      }
-    }
-  }
-  return res;
-}
-
 // Fetch task-scoped sensitive data (address, importantNotes, accessInfo) from the
 // authenticated server endpoint. Never from URL params — those are stripped after
 // token exchange. Requires a valid session cookie (set by exchangeSignedToken).
 async function fetchTaskData() {
   try {
-    const res = await authenticatedFetch('/api/task-data', { method: 'GET' });
+    const res = await fetch('/api/task-data', {
+      method: 'GET',
+      credentials: 'include',
+      headers: getProtectedRequestOptions().headers || {}
+    });
     if (!res.ok) {
       if (res.status === 404) {
         console.warn('Task data not found for session task — sensitive fields will be blank');
@@ -604,32 +536,23 @@ async function fetchTaskData() {
       throw new Error(body.error || `fetchTaskData failed HTTP ${res.status}`);
     }
     const data = await res.json();
-    // Support multi-task response: { tasks: { taskId: { address, importantNotes, accessInfo } } }
+    // Support both single-task (flat) and multi-task (nested) response formats
     if (data.tasks && typeof data.tasks === 'object') {
-      // Store per-task sensitive data
-      CONFIG.taskSensitiveData = data.tasks;
-      // For backward compatibility, populate from first task
-      const firstTaskId = Object.keys(data.tasks)[0];
-      if (firstTaskId) {
-        const firstData = data.tasks[firstTaskId];
-        CONFIG.address = firstData.address || '';
-        CONFIG.importantNotes = firstData.importantNotes || '';
-        CONFIG.accessInfo = firstData.accessInfo || '';
+      // Multi-task: pick the primary task (first in CONFIG.taskIds)
+      const primaryTaskId = Array.isArray(CONFIG.taskIds) && CONFIG.taskIds.length > 0 ? CONFIG.taskIds[0] : null;
+      const taskData = primaryTaskId && data.tasks[primaryTaskId] ? data.tasks[primaryTaskId] : null;
+      if (taskData) {
+        CONFIG.address = taskData.address || '';
+        CONFIG.importantNotes = taskData.importantNotes || '';
+        CONFIG.accessInfo = taskData.accessInfo || '';
       }
-      // Also add any new taskIds to CONFIG.taskIds
-      for (const taskId of Object.keys(data.tasks)) {
-        if (Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(taskId)) {
-          CONFIG.taskIds.push(taskId);
-        }
-      }
-    } else if (data.taskId && Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(data.taskId)) {
-      // Legacy single-task response
-      CONFIG.taskIds.push(data.taskId);
+    } else if (data.taskId) {
+      // Single-task (flat) format - backward compatibility
       CONFIG.address = data.address || '';
       CONFIG.importantNotes = data.importantNotes || '';
       CONFIG.accessInfo = data.accessInfo || '';
     }
-    // Populate readonly display fields (from first task for backward compat)
+    // Populate readonly display fields
     const addrDisplay = document.getElementById('addressDisplay');
     const addrInput = document.getElementById('address');
     const notesEl = document.getElementById('importantNotes');
@@ -763,17 +686,6 @@ function showStatus(type, msg) {
 async function init() {
   if (typeof document === 'undefined' || !document.getElementById) return;
   if (!document.getElementById('loadingScreen') || !document.getElementById('formContent')) return;
-  
-  // Validate required URL parameters before proceeding
-  const requiredParams = ['tech', 'property', 'unit', 'taskIds', 'chatId'];
-  const missingParams = requiredParams.filter(p => !params.get(p) || params.get(p) === '');
-  if (missingParams.length > 0) {
-    const err = new Error('Invalid form link — missing required parameters: ' + missingParams.join(', ') + '. Contact dispatcher for a valid link.');
-    console.error('URL validation failed:', err.message);
-    showLoadingError(err);
-    return;
-  }
-  
   function showProgress(msg) {
     const el = document.getElementById('loadingProgress');
     if (el) el.textContent = msg;
@@ -781,8 +693,8 @@ async function init() {
   }
   try {
     showProgress('Step 1: Initializing...');
-    // Bypass blocking IndexedDB open
-    db = null;
+    // Open IndexedDB for offline persistence
+    await openDB();
     
     // Exchange signed link token for session cookie before any protected API calls
     showProgress('Step 1a: Authenticating session...');
@@ -807,9 +719,11 @@ async function init() {
     }
 
     showProgress('Step 2: Loading saved state...');
-    try {
-      localStorage.getItem(FORM_STATE_KEY);
-    } catch (e) {}
+    // Try to restore local state first (IndexedDB or localStorage)
+    const localRestored = await loadState();
+    if (!localRestored) {
+      console.log('[Init] No local state found, starting fresh');
+    }
 
     showProgress('Step 3: Populating fields...');
     populateStaticFields();
@@ -978,8 +892,8 @@ async function fetchFormStateRead(requestBody) {
   const csrfToken = readCookie(CSRF_COOKIE_NAME);
   const headers = { 'Content-Type': 'application/json' };
   if (csrfToken) headers['x-csrf-token'] = csrfToken;
-  const body = { ...requestBody, taskIds: CONFIG.taskIds };
-  return await authenticatedFetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
+  const body = { ...requestBody, token: signedToken };
+  return await fetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
 }
 
 async function syncSharedStateFromDrive() {
@@ -1023,11 +937,10 @@ async function syncSharedStateFromDrive() {
     const localTime = sharedStateSavedAt;
     sharedStateModifiedTime = result.modifiedTime || null;
     
-    // Smart sync: compute local state hash and compare with Drive ETag
-    const localHash = await computeLocalStateHash();
-    if (result.etag && localHash === result.etag) {
-      console.log('[Drive Restore] Local state hash matches Drive ETag \u2014 skipping restore');
-      return { success: true, found: true, newer: false, skipped: true, hashMatch: true };
+    // Compare timestamps/modifiedTime instead of ETag hash
+    if (result.modifiedTime && localTime && localTime >= Date.parse(result.modifiedTime)) {
+      console.log('[Drive Restore] Local state timestamp >= Drive modifiedTime — skipping restore');
+      return { success: true, found: true, newer: false, skipped: true, timestampMatch: true };
     }
     
     if (!Number.isFinite(remoteTime) || remoteTime <= localTime) {
@@ -1046,6 +959,11 @@ async function syncSharedStateFromDrive() {
       if (!taskStates[id]) taskStates[id] = { issueDesc: '', technicianActions: '', issueMedia: [], workMedia: [], materials: '', notes: '', status: '', supplyRuns: [], timer: { elapsed: 0 } };
       Object.assign(taskStates[id], { issueDesc: ts.issueDesc || '', technicianActions: ts.technicianActions || '', materials: ts.materials || '', notes: ts.notes || '', status: ts.status || '', supplyRuns: ts.supplyRuns || [] });
       taskStates[id].timer.elapsed = ts.timer?.elapsed || 0;
+      
+      // Collect local pending media before merge to prevent data loss
+      const localPendingIssue = (taskStates[id].issueMedia || []).filter(m => m.syncStatus === 'pending' && (!m.driveFileId || m.driveFileId === ''));
+      const localPendingWork = (taskStates[id].workMedia || []).filter(m => m.syncStatus === 'pending' && (!m.driveFileId || m.driveFileId === ''));
+      
       const mergeMedia = (target, incoming) => (incoming || []).forEach(m => {
         const old = target.find(x => x.tempId && x.tempId === m.tempId);
         if (old) Object.assign(old, m);
@@ -1053,6 +971,18 @@ async function syncSharedStateFromDrive() {
       });
       mergeMedia(taskStates[id].issueMedia, ts.issueMedia);
       mergeMedia(taskStates[id].workMedia, ts.workMedia);
+      
+      // Re-add local pending media that aren't in remote
+      localPendingIssue.forEach(m => {
+        if (!taskStates[id].issueMedia.find(x => x.tempId === m.tempId)) {
+          taskStates[id].issueMedia.push({ ...m, file: null });
+        }
+      });
+      localPendingWork.forEach(m => {
+        if (!taskStates[id].workMedia.find(x => x.tempId === m.tempId)) {
+          taskStates[id].workMedia.push({ ...m, file: null });
+        }
+      });
     });
     sharedStateSavedAt = remoteTime;
     renderTasks(); renderUnitPhotoPreview(); renderGlobalSupplyRuns(); tasks.forEach(t => checkTaskReady(t.id));
@@ -1129,8 +1059,8 @@ async function fetchFormStateWrite(requestBody) {
   const csrfToken = readCookie(CSRF_COOKIE_NAME);
   const headers = { 'Content-Type': 'application/json' };
   if (csrfToken) headers['x-csrf-token'] = csrfToken;
-  const body = { ...requestBody, taskIds: CONFIG.taskIds };
-  return await authenticatedFetch('/api/form-state/write', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
+  const body = { ...requestBody, token: signedToken };
+  return await fetch('/api/form-state/write', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
 }
 
 async function writeSharedStateSnapshot() {
@@ -1412,28 +1342,31 @@ async function setCachedFolderId(path, folderId) {
 }
 
 // ===== DRIVE FOLDER =====
-let driveFolderId = null; // Actual Google Drive folder ID
 async function ensureDriveFolder() {
   console.log('[Drive Folder] ensureDriveFolder called, IS_OFFLINE:', IS_OFFLINE, 'taskIds:', CONFIG.taskIds);
   if (IS_OFFLINE) { console.warn('[Drive Folder] Aborted: IS_OFFLINE is true'); return false; }
   if (!CONFIG.taskIds.length || CONFIG.taskIds.some(id => !/^\d{7,8}$/.test(id))) {
     console.warn('[Drive Folder] Aborted: invalid or missing taskIds', CONFIG.taskIds);
-    driveFolderPath = 'Grand Palm Apartments/Unit 204/2026-12-31/12888888-Trip1';
-    tripNumber = 1;
-    updateSyncIndicator('synced', 'Drive ready (local fallback)');
-    return true;
+    showStatus('error', 'Invalid task ID — cannot create Drive folder');
+    updateSyncIndicator('error', 'Drive folder creation failed: invalid task ID');
+    return false;
   }
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
-    let res = await authenticatedFetch(CONFIG.folderUrl, getProtectedRequestOptions({
+    // Compute date using local/property timezone (serverTimeZone || 'America/New_York')
+    const tz = serverTimeZone || 'America/New_York';
+    const nowLocal = new Date(now());
+    const dateStr = nowLocal.toLocaleDateString('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+    let res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         property: CONFIG.propertyName,
         unit: CONFIG.unitNumber,
-        date: new Date().toISOString().split('T')[0],
-        taskIds: CONFIG.taskIds
+        date: dateStr,
+        taskIds: CONFIG.taskIds,
+        token: signedToken
       }),
       signal: controller.signal
     }));
@@ -1442,14 +1375,15 @@ async function ensureDriveFolder() {
     if (res.status === 401) {
       const exchanged = await exchangeSignedToken();
       if (exchanged) {
-        res = await authenticatedFetch(CONFIG.folderUrl, getProtectedRequestOptions({
+        res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             property: CONFIG.propertyName,
             unit: CONFIG.unitNumber,
-            date: new Date().toISOString().split('T')[0],
-            taskIds: CONFIG.taskIds
+            date: dateStr,
+            taskIds: CONFIG.taskIds,
+            token: signedToken
           }),
           signal: controller.signal
         }));
@@ -1462,7 +1396,6 @@ async function ensureDriveFolder() {
     console.log('[Drive Folder] /ensure-folder response data:', JSON.stringify(data));
     if (!data || data.success !== true || !data.folderPath) throw new Error(data?.error || t('Drive folder was not created'));
     driveFolderPath = data.folderPath;
-    driveFolderId = data.folderId || null; // Store actual Drive folder ID
     tripNumber = Number(data.tripNumber) || 1;
     folderCreatedAt = new Date().toISOString();
     if (Array.isArray(data.folders)) {
@@ -1479,9 +1412,9 @@ async function ensureDriveFolder() {
     updateSyncIndicator('synced', 'Drive ready');
     return true;
   } catch (e) {
-    console.error('[Drive Folder] Creation failed:', e.message);
-    // Do NOT set a fake path — return false so caller knows Drive is unavailable
-    updateSyncIndicator('error', 'Drive unavailable: ' + e.message);
+    console.warn('[Drive Folder] Creation failed:', e.message);
+    showStatus('error', `Drive folder creation failed: ${e.message}`);
+    updateSyncIndicator('error', 'Drive folder creation failed');
     return false;
   }
 }
@@ -1491,6 +1424,22 @@ async function ensureDriveFolder() {
 // Keep the camera's native pixel dimensions; reduce JPEG/WebP encoding size only.
 async function compressImageForUpload(file) {
   if (!file?.type?.startsWith('image/') || file.size <= CONFIG.imageCompressionThreshold) return file;
+  
+  // HEIC/HEIF detection - warn and attempt conversion
+  const isHeic = file.type === 'image/heic' || file.type === 'image/heif' || 
+                 /\.heic$/i.test(file.name) || /\.heif$/i.test(file.name);
+  if (isHeic) {
+    console.warn('HEIC/HEIF photo detected — conversion to JPEG may not be supported in all browsers');
+    // Show user warning (non-blocking)
+    try {
+      const warningEl = document.getElementById('mediaCameraError') || document.getElementById('loadingProgress');
+      if (warningEl && !warningEl.textContent.includes('HEIC')) {
+        warningEl.textContent = '⚠️ HEIC photos may not upload — convert to JPEG first';
+        setTimeout(() => { if (warningEl.textContent.includes('HEIC')) warningEl.textContent = ''; }, 10000);
+      }
+    } catch {}
+  }
+  
   let bitmap;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -1518,6 +1467,9 @@ async function compressImageForUpload(file) {
     return new File([bestBlob], `${baseName}.jpg`, { type: 'image/jpeg', lastModified: file.lastModified || Date.now() });
   } catch (error) {
     console.warn('Image compression skipped; uploading original:', error);
+    if (isHeic) {
+      console.error('HEIC/HEIF compression failed — original HEIC will be uploaded which may exceed Drive limits');
+    }
     return file;
   } finally {
     bitmap?.close?.();
@@ -1575,6 +1527,7 @@ function dataUrlToBlob(dataUrl) {
 
 const driveOriginalUrls = new Map();
 let previewObjectUrl = null;
+let previewGalleryUrls = new Set(); // Track all Object URLs created for gallery/preview
 function releasePreviewObjectUrl() {
   if (!previewObjectUrl) return;
   for (const [key, url] of driveOriginalUrls) {
@@ -1583,20 +1536,32 @@ function releasePreviewObjectUrl() {
   URL.revokeObjectURL(previewObjectUrl);
   previewObjectUrl = null;
 }
+function releaseAllPreviewGalleryUrls() {
+  // Revoke all tracked preview/gallery Object URLs
+  for (const url of previewGalleryUrls) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  previewGalleryUrls.clear();
+  // Also clear driveOriginalUrls (they use Object URLs too)
+  for (const [key, url] of driveOriginalUrls) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  driveOriginalUrls.clear();
+  if (previewObjectUrl) {
+    try { URL.revokeObjectURL(previewObjectUrl); } catch {}
+    previewObjectUrl = null;
+  }
+}
 let previewMediaGroup = [];   // array of media items for the current field
 let previewMediaIndex = 0;    // current position in previewMediaGroup
 const imageLike = m => /^image\//i.test(m?.type || '') || /\.(jpe?g|png|gif|webp|bmp|heic|heif)$/i.test(m?.fileName || '');
 function mediaDisplayUrl(media) {
-  // Priority: driveOriginalUrls (high-res restored) > driveUrl (Drive web link) > thumbDataUrl > dataUrl > file blob URL > placeholder
-  // Validate driveUrl protocol to prevent javascript: XSS
-  const driveUrl = media?.driveUrl;
-  const safeDriveUrl = (driveUrl && typeof driveUrl === 'string' && driveUrl.startsWith('https://')) ? driveUrl : null;
-  return driveOriginalUrls.get(media?.tempId || media?.driveFileId) || 
-         safeDriveUrl || 
-         media?.thumbDataUrl || 
-         media?.dataUrl || 
-         (media?.file ? URL.createObjectURL(media.file) : 
-          'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMTQwIiB2aWV3Qm94PSIwIDAgMjAwIDE0MCI+PHJlY3Qgd2lkdGg9IjIwMCIgaGVpZ2h0PSIxNDAiIHJ4PSIxMiIgZmlsbD0iI2U1ZTdlYiIvPjx0ZXh0IHg9IjEwMCIgeT0iNzAiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtZmFtaWx5PSItYXBwbGUtc3lzdGVtLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjEyIiBmaWxsPSIjOWNhM2FmIj5JbWFnZSBub3QgYXZhaWxhYmxlPC90ZXh0Pjwvc3ZnPg==');
+  const url = driveOriginalUrls.get(media?.tempId || media?.driveFileId) || media?.thumbDataUrl || media?.dataUrl || (media?.file ? URL.createObjectURL(media.file) : '');
+  // Track Object URLs we create for gallery/preview so they can be revoked
+  if (url && url.startsWith('blob:')) {
+    previewGalleryUrls.add(url);
+  }
+  return url;
 }
 async function ensureOriginalMedia(media) {
   const key = media?.tempId || media?.driveFileId;
@@ -1610,7 +1575,7 @@ async function ensureOriginalMedia(media) {
   } catch (e) {
     console.warn('ensureOriginalMedia: session exchange skipped:', e.message);
   }
-  const response = await authenticatedFetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-media' }) }));
+  const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-media' }) }));
   if (!response.ok) throw new Error(`Media download returned HTTP ${response.status}`);
   const blob = await response.blob();
   if (!isVideo && !blob.type.startsWith('image/')) throw new Error(`Drive returned non-image content (${blob.type || 'unknown type'})`);
@@ -1746,7 +1711,7 @@ function showPreviewMedia(index) {
   updatePreviewNav();
 }
 
-async function openMediaCamera(inputId) {
+async function openFileInput(inputId) {
   const input = document.getElementById(inputId);
   if (!input) return;
   // Keep camera capture and gallery selection separate. On phones, capture
@@ -1766,7 +1731,7 @@ function closeMediaPreview() {
   previewVideo.pause();
   previewVideo.removeAttribute('src');
   previewVideo.style.display = 'none';
-  releasePreviewObjectUrl();
+  releaseAllPreviewGalleryUrls();
   document.body.style.overflow = '';
 }
 
@@ -1903,7 +1868,7 @@ async function deleteUnitPhoto() {
       } catch (e) {
         console.warn('deleteUnitPhoto: session exchange skipped:', e.message);
       }
-      await authenticatedFetch(CONFIG.deleteUrl, getProtectedRequestOptions({
+      await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ driveFileId: unitPhoto.driveFileId })
@@ -2015,6 +1980,10 @@ function deleteLastMediaPhoto() {
 }
 
 async function captureMediaPhoto() {
+  if (!mediaCameraTarget) {
+    console.error('No active camera target — cannot capture photo');
+    return;
+  }
   const video = document.getElementById('mediaCameraPreview');
   if (!mediaCameraStream || !video.videoWidth) return;
   const canvas = document.getElementById('mediaCameraCanvas');
@@ -2398,17 +2367,14 @@ function renderTasks() {
             <div class="field">
               <label>${t('Before Photos')} ${t('(Your Photos)')} <span class="required-badge">*</span></label>
                <div class="photo-upload" id="issueUpload-${task.id}" ${!unitPhotoReady ? 'class="photo-upload"' : ''}>
-                 <div class="upload-text">${t('Add before photos/videos')}</div>
-                 <div class="btn-row" style="justify-content:center;margin-top:8px">
-                   <button class="btn secondary" type="button" onclick="openMediaCamera('${task.id}', 'issue')">📷 ${t('Take photo (multi)')}</button>
-                   <button class="btn secondary" type="button" onclick="document.getElementById('issueCameraInput-${task.id}').click()">📸 ${t('Take photo')}</button>
-                   <button class="btn secondary" type="button" onclick="document.getElementById('issueGalleryInput-${task.id}').click()">📁 ${t('Choose files')}</button>
-                 </div>
-                 <!-- Camera input: capture="environment" for native camera app (single photo) -->
-                 <input type="file" id="issueCameraInput-${task.id}" accept="image/*" capture="environment" style="display:none" onchange="handleIssueMedia(this, '${task.id}')">
-                 <!-- Gallery input: multiple for gallery selection (multiple photos/videos) -->
-                 <input type="file" id="issueGalleryInput-${task.id}" accept="image/*,video/*" multiple style="display:none" onchange="handleIssueMedia(this, '${task.id}')">
-               </div>
+                <div class="upload-text">${t('Add before photos/videos')}</div>
+                <div class="btn-row" style="justify-content:center;margin-top:8px">
+                  <button class="btn secondary" type="button" onclick="openMediaCamera('${task.id}', 'issue')">📷 ${t('Take photo (multi)')}</button>
+                  <button class="btn secondary" type="button" onclick="document.getElementById('issueFileInput-${task.id}').click()">${t('Choose files')}</button>
+                </div>
+                <input type="file" id="issueCameraInput-${task.id}" accept="image/*" capture="environment" style="display:none" onchange="handleIssueMedia(this, '${task.id}')">
+                <input type="file" id="issueFileInput-${task.id}" multiple style="display:none" onchange="handleIssueMedia(this, '${task.id}')">
+              </div>
               <div class="media-grid" id="issueUserPreview-${task.id}"></div>
               <div class="media-count" id="issueUserCount-${task.id}">${t('0 files')}</div>
             </div>
@@ -2428,13 +2394,10 @@ function renderTasks() {
                 <div class="upload-text">${t('Add after photos/videos')}</div>
                 <div class="btn-row" style="justify-content:center;margin-top:8px">
                   <button class="btn secondary" type="button" onclick="openMediaCamera('${task.id}', 'work')">📷 ${t('Take photo (multi)')}</button>
-                  <button class="btn secondary" type="button" onclick="document.getElementById('workCameraInput-${task.id}').click()">📸 ${t('Take photo')}</button>
-                  <button class="btn secondary" type="button" onclick="document.getElementById('workGalleryInput-${task.id}').click()">📁 ${t('Choose files')}</button>
+                  <button class="btn secondary" type="button" onclick="document.getElementById('workFileInput-${task.id}').click()">${t('Choose files')}</button>
                 </div>
-                <!-- Camera input: capture="environment" for native camera app (single photo) -->
                 <input type="file" id="workCameraInput-${task.id}" accept="image/*" capture="environment" style="display:none" onchange="handleWorkMedia(this, '${task.id}')">
-                <!-- Gallery input: multiple for gallery selection (multiple photos/videos) -->
-                <input type="file" id="workGalleryInput-${task.id}" accept="image/*,video/*" multiple style="display:none" onchange="handleWorkMedia(this, '${task.id}')">
+                <input type="file" id="workFileInput-${task.id}" multiple style="display:none" onchange="handleWorkMedia(this, '${task.id}')">
               </div>
               <div class="media-grid" id="workPreview-${task.id}"></div>
               <div class="media-count" id="workCount-${task.id}">${t('0 files')}</div>
@@ -2638,7 +2601,7 @@ async function deleteTaskMedia(taskId, type, tempId) {
       } catch (e) {
         console.warn('deleteTaskMedia: session exchange skipped:', e.message);
       }
-      await authenticatedFetch(CONFIG.deleteUrl, getProtectedRequestOptions({
+      await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ driveFileId: media.driveFileId })
@@ -2855,13 +2818,25 @@ async function queueUpload(file, taskId, type, metadata) {
 
 function buildMediaFileName(taskId, type, sequence, file) {
   const mimeExtensions = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'application/pdf': '.pdf' };
-  const extension = mimeExtensions[file?.type] || ((file?.name || '').match(/\\.[a-z0-9]{1,8}$/i) || [''])[0].toLowerCase();
+  const extension = mimeExtensions[file?.type] || ((file?.name || '').match(/\.[a-z0-9]{1,8}$/i) || [''])[0].toLowerCase();
   const safeType = String(type || 'media').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'media';
-  return `${String(taskId).replace(/[^0-9]/g, '')}-${safeType}-${String(sequence).padStart(2, '0')}${extension}`;
+  // Use per-task monotonic sequence numbers instead of batch index
+  const taskSeq = taskSequenceNumbers.get(String(taskId)) || 1;
+  taskSequenceNumbers.set(String(taskId), taskSeq + 1);
+  return `${String(taskId).replace(/[^0-9]/g, '')}-${safeType}-${String(taskSeq).padStart(2, '0')}${extension}`;
 }
 
+// Per-task monotonic sequence numbers for media filenames
+const taskSequenceNumbers = new Map();
+
 async function flushUploadQueue() {
-  if (IS_OFFLINE || isSyncing || uploadQueue.length === 0) return;
+  if (IS_OFFLINE || uploadQueue.length === 0) return;
+  if (isSyncing) {
+    while (isSyncing) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    if (uploadQueue.length === 0) return;
+  }
   isSyncing = true;
   try {
     while (uploadQueue.length > 0) {
@@ -2888,7 +2863,7 @@ async function uploadBatchParallel(batch) {
   const groups = new Map();
   for (const item of batch) {
     const fp = item.taskId ? (taskFolderPaths.get(String(item.taskId)) || driveFolderPath) : driveFolderPath;
-    if (!groups.has(fp)) groups.set(fp, { folderPath: fp, items: [] });
+    if (!groups.has(fp)) groups.set(fp, { folderPath: fp, items: [], retryItems: [] });
     groups.get(fp).items.push(item);
   }
   function applyResult(item, result) {
@@ -2919,7 +2894,7 @@ async function uploadBatchParallel(batch) {
       const formData = new FormData();
       formData.append('folderPath', folderPath);
       formData.append('tripNumber', tripNumber);
-      const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\\D/g, '')))).filter(id => /^\\d{7,8}$/.test(id));
+      const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\D/g, '')))).filter(id => /^\d{7,8}$/.test(id));
       if (taskIds.length === 0 && CONFIG.taskIds && CONFIG.taskIds.length > 0) {
         taskIds.push(...CONFIG.taskIds);
       }
@@ -2932,39 +2907,38 @@ async function uploadBatchParallel(batch) {
       });
       let data = null;
       try {
-        try {
-          await exchangeSignedToken();
-        } catch (e) {
-          console.warn('Session exchange skipped for media upload:', e.message);
-        }
         const csrfToken = readCookie(CSRF_COOKIE_NAME);
         // Adaptive timeout: 30s base + 1s per MB, max 10 min
         const totalBytes = group.items.reduce((sum, item) => sum + (item.file?.size || 0), 0);
         const timeoutMs = Math.min(600000, 30000 + totalBytes / (1024 * 1024) * 1000);
-        let res;
-        async function doUpload(signal) {
-          return await fetch(CONFIG.syncUrl, {
-            method: 'POST',
-            credentials: 'include',
-            body: formData,
-            headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
-            signal
-          });
-        }
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), timeoutMs);
-        res = await doUpload(controller.signal);
-        if (res.status === 401) {
-          // Try refresh
-          const refreshed = await refreshAccessToken();
-          if (refreshed) {
-            res = await doUpload(controller.signal);
-          }
-        }
+        const res = await fetch(CONFIG.syncUrl, {
+          method: 'POST',
+          credentials: 'include',
+          body: formData,
+          headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
+          signal: controller.signal
+        });
         clearTimeout(timeout);
         const bodyText = await res.text();
         try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
-        if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
+        if (res.status === 401) {
+          // 401 retry - exchange token and retry
+          const exchanged = await exchangeSignedToken();
+          if (exchanged) {
+            const res2 = await fetch(CONFIG.syncUrl, {
+              method: 'POST',
+              credentials: 'include',
+              body: formData,
+              headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
+              signal: controller.signal
+            });
+            const bodyText2 = await res2.text();
+            try { data = JSON.parse(bodyText2); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText2.slice(0, 200) }; }
+          }
+        }
+        if (!res.ok && data?.error) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error}`);
         if (!data || typeof data !== 'object') throw new Error('Upload server returned an invalid response');
         const results = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
         const resultsByTempId = new Map(results.filter(r => r.tempId).map(r => [r.tempId, r]));
@@ -3045,21 +3019,30 @@ function saveStatusRetryQueue(queue) {
   try { localStorage.setItem(STATUS_RETRY_KEY, JSON.stringify(queue.slice(-50))); } catch (_) {}
 }
 async function postStatus(body) {
-  // Ensure session cookies exist so requireCsrf can validate
-  try {
-    await exchangeSignedToken();
-  } catch (e) {
-    console.warn('postStatus: session exchange skipped:', e.message);
-  }
   const csrfToken = readCookie(CSRF_COOKIE_NAME);
   const headers = { 'Content-Type': 'application/json' };
   if (csrfToken) headers['x-csrf-token'] = csrfToken;
-  const response = await authenticatedFetch(CONFIG.statusUrl, {
+  const response = await fetch(CONFIG.statusUrl, {
     method: 'POST',
     credentials: 'include',
     headers,
     body: JSON.stringify(body)
   });
+  if (response.status === 401) {
+    const exchanged = await exchangeSignedToken();
+    if (exchanged) {
+      const res2 = await fetch(CONFIG.statusUrl, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify(body)
+      });
+      if (!res2.ok) throw new Error(`Status notification HTTP ${res2.status}`);
+      const result = await res2.json();
+      if (result.success !== true || result.queued !== true) throw new Error('Status notification was not queued');
+      return result;
+    }
+  }
   if (!response.ok) throw new Error(`Status notification HTTP ${response.status}`);
   const result = await response.json();
   if (result.success !== true || result.queued !== true) throw new Error('Status notification was not queued');
@@ -3081,6 +3064,8 @@ function sendStatus(eventType, payload = {}) {
     console.warn('Status notification skipped: missing chatId', eventType);
     return;
   }
+  // Include top-level taskId for tracking
+  const primaryTaskId = Array.isArray(CONFIG.taskIds) && CONFIG.taskIds.length > 0 ? CONFIG.taskIds[0] : null;
   const messages = {
     unit_photo: `📍 *Technician at unit* — ${CONFIG.techName || 'Tech'} arrived at ${CONFIG.address} Unit ${CONFIG.unitNumber}`,
     access_gained: `🔓 *Access gained* — ${CONFIG.techName || 'Tech'} entered ${CONFIG.address} Unit ${CONFIG.unitNumber} (tenant answered)`,
@@ -3089,7 +3074,8 @@ function sendStatus(eventType, payload = {}) {
     task_start: `▶️ *Task started* — ${payload.title || 'Task'} at ${CONFIG.address} Unit ${CONFIG.unitNumber}`,
     task_stop: `⏹️ *Task paused* — ${payload.title || 'Task'} at ${CONFIG.address} Unit ${CONFIG.unitNumber} (${Math.round((payload.elapsed||0)/60000)} min)`,
     supply_run_start: `📦 *Supply run* — ${CONFIG.techName || 'Tech'} went for supplies (${payload.title || ''})`,
-    supply_run_end: `📦 *Supply run complete* — ${CONFIG.techName || 'Tech'} returned from supplies`
+    supply_run_end: `📦 *Supply run complete* — ${CONFIG.techName || 'Tech'} returned from supplies`,
+    awaiting_access: `⏳ *Awaiting access* — ${CONFIG.techName || 'Tech'} at ${CONFIG.address} Unit ${CONFIG.unitNumber}, waiting for tenant`
   };
   const message = messages[eventType] || `${eventType} at ${CONFIG.address} Unit ${CONFIG.unitNumber}`;
   const body = {
@@ -3101,7 +3087,8 @@ function sendStatus(eventType, payload = {}) {
     eventType,
     payload,
     timestamp: formatTimestamp(now()),
-    message
+    message,
+    taskId: primaryTaskId
   };
   if (IS_OFFLINE) {
     const queue = loadStatusRetryQueue();
@@ -3138,6 +3125,8 @@ async function loadJsPDF() {
       new Promise((resolve, reject) => {
         const s = document.createElement('script');
         s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+        s.integrity = 'sha512-qZvrmS2ekKPF2mSznTQsxqPgnpkI4DNTlrdUmTzrDgektczlKNRRhy5X5AAOnx5S09ydFYWWNSfcEqDTTHgtNA==';
+        s.crossOrigin = 'anonymous';
         s.onload = () => {
           if (window.jspdf && window.jspdf.jsPDF) {
             window.jsPDF = window.jspdf.jsPDF;
@@ -3149,7 +3138,7 @@ async function loadJsPDF() {
         s.onerror = reject;
         document.head.appendChild(s);
       }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('jsPDF load timeout')), 10000))
+      new Promise((_, reject) => setTimeout(() => reject(new Error('jsPDF load timeout')), 30000))
     ]);
     return window.jsPDF;
   } catch (e) {
@@ -3262,10 +3251,6 @@ async function generatePDF() {
         return doc.splitTextToSize(String(text), width);
       }
       return [String(text)];
-    };
-
-    const escapeHtml = (str) => {
-      return String(str).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     };
 
     // ----- Collect data once -----
@@ -3436,7 +3421,7 @@ async function generatePDF() {
 
         if (trip.entryTime) {
           const entryStr = fmtDate(trip.entryTime);
-          // Validate method against allowlist to prevent XSS
+          // Validate method against allowlist to prevent XSS (defense-in-depth)
           const allowedMethods = ['phone', 'in_person', 'keybox', 'lockbox', 'other'];
           const methodLabel = allowedMethods.includes(trip.method) ? trip.method : (trip.method ? escapeHtml(trip.method) : DASH);
           const statusLabel = statusLabels[trip.tenantStatus] || trip.tenantStatus || DASH;
@@ -3791,7 +3776,8 @@ async function generatePDF() {
       doc.setFont('helvetica', 'bold');
       const folderName = driveFolderPath.split('/').pop();
       doc.text(folderName, margin + 62, y);
-      const folderId = driveFolderPath.split('/').pop();
+      // Use folder ID from server response if available, otherwise use folder path segment
+      const folderId = (typeof window.driveFolderId !== 'undefined' && window.driveFolderId) || driveFolderPath.split('/').pop();
       const driveUrl = 'https://drive.google.com/drive/folders/' + folderId;
       const textWidth = doc.getTextWidth(folderName);
       doc.link(margin + 62, y - 3, textWidth + 6, 10, { url: driveUrl });
@@ -3881,11 +3867,11 @@ async function generatePDF() {
     const headers = { 'Content-Type': 'application/json' };
     if (csrfToken) headers['x-csrf-token'] = csrfToken;
 
-    const res = await authenticatedFetch(CONFIG.webhookUrl, {
+    const res = await fetch(CONFIG.webhookUrl, {
       method: 'POST',
       headers,
       credentials: 'include',
-      body: JSON.stringify({ ...body, taskIds: CONFIG.taskIds })
+      body: JSON.stringify({ ...body, token: signedToken || '' })
     });
 
     const data = await res.json().catch(() => ({}));

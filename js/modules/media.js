@@ -106,6 +106,7 @@ function dataUrlToBlob(dataUrl) {
 
 const driveOriginalUrls = new Map();
 let previewObjectUrl = null;
+let previewGalleryUrls = new Set(); // Track all Object URLs created for gallery/preview
 function releasePreviewObjectUrl() {
   if (!previewObjectUrl) return;
   for (const [key, url] of driveOriginalUrls) {
@@ -114,11 +115,32 @@ function releasePreviewObjectUrl() {
   URL.revokeObjectURL(previewObjectUrl);
   previewObjectUrl = null;
 }
+function releaseAllPreviewGalleryUrls() {
+  // Revoke all tracked preview/gallery Object URLs
+  for (const url of previewGalleryUrls) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  previewGalleryUrls.clear();
+  // Also clear driveOriginalUrls (they use Object URLs too)
+  for (const [key, url] of driveOriginalUrls) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  driveOriginalUrls.clear();
+  if (previewObjectUrl) {
+    try { URL.revokeObjectURL(previewObjectUrl); } catch {}
+    previewObjectUrl = null;
+  }
+}
 let previewMediaGroup = [];   // array of media items for the current field
 let previewMediaIndex = 0;    // current position in previewMediaGroup
 const imageLike = m => /^image\//i.test(m?.type || '') || /\.(jpe?g|png|gif|webp|bmp|heic|heif)$/i.test(m?.fileName || '');
 function mediaDisplayUrl(media) {
-  return driveOriginalUrls.get(media?.tempId || media?.driveFileId) || media?.thumbDataUrl || media?.dataUrl || (media?.file ? URL.createObjectURL(media.file) : '');
+  const url = driveOriginalUrls.get(media?.tempId || media?.driveFileId) || media?.thumbDataUrl || media?.dataUrl || (media?.file ? URL.createObjectURL(media.file) : '');
+  // Track Object URLs we create for gallery/preview so they can be revoked
+  if (url && url.startsWith('blob:')) {
+    previewGalleryUrls.add(url);
+  }
+  return url;
 }
 async function ensureOriginalMedia(media) {
   const key = media?.tempId || media?.driveFileId;
@@ -268,7 +290,7 @@ function showPreviewMedia(index) {
   updatePreviewNav();
 }
 
-async function openMediaCamera(inputId) {
+async function openFileInput(inputId) {
   const input = document.getElementById(inputId);
   if (!input) return;
   // Keep camera capture and gallery selection separate. On phones, capture
@@ -288,7 +310,7 @@ function closeMediaPreview() {
   previewVideo.pause();
   previewVideo.removeAttribute('src');
   previewVideo.style.display = 'none';
-  releasePreviewObjectUrl();
+  releaseAllPreviewGalleryUrls();
   document.body.style.overflow = '';
 }
 

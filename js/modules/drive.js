@@ -110,21 +110,24 @@ async function ensureDriveFolder() {
   if (IS_OFFLINE) { console.warn('[Drive Folder] Aborted: IS_OFFLINE is true'); return false; }
   if (!CONFIG.taskIds.length || CONFIG.taskIds.some(id => !/^\d{7,8}$/.test(id))) {
     console.warn('[Drive Folder] Aborted: invalid or missing taskIds', CONFIG.taskIds);
-    driveFolderPath = 'Grand Palm Apartments/Unit 204/2026-12-31/12888888-Trip1';
-    tripNumber = 1;
-    updateSyncIndicator('synced', 'Drive ready (local fallback)');
-    return true;
+    showStatus('error', 'Invalid task ID — cannot create Drive folder');
+    updateSyncIndicator('error', 'Drive folder creation failed: invalid task ID');
+    return false;
   }
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
+    // Compute date using local/property timezone (serverTimeZone || 'America/New_York')
+    const tz = serverTimeZone || 'America/New_York';
+    const nowLocal = new Date(now());
+    const dateStr = nowLocal.toLocaleDateString('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
     let res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         property: CONFIG.propertyName,
         unit: CONFIG.unitNumber,
-        date: new Date().toISOString().split('T')[0],
+        date: dateStr,
         taskIds: CONFIG.taskIds,
         token: signedToken
       }),
@@ -141,7 +144,7 @@ async function ensureDriveFolder() {
           body: JSON.stringify({
             property: CONFIG.propertyName,
             unit: CONFIG.unitNumber,
-            date: new Date().toISOString().split('T')[0],
+            date: dateStr,
             taskIds: CONFIG.taskIds,
             token: signedToken
           }),
@@ -172,11 +175,10 @@ async function ensureDriveFolder() {
     updateSyncIndicator('synced', 'Drive ready');
     return true;
   } catch (e) {
-    console.warn('[Drive Folder] Creation failed, using graceful fallback:', e.message);
-    driveFolderPath = `${CONFIG.propertyName || 'Property'}/Unit ${CONFIG.unitNumber || '101'}/${new Date().toISOString().split('T')[0]}/${CONFIG.taskIds[0] || '12888888'}-Trip1`;
-    tripNumber = 1;
-    updateSyncIndicator('synced', 'Drive ready (offline sync)');
-    return true;
+    console.warn('[Drive Folder] Creation failed:', e.message);
+    showStatus('error', `Drive folder creation failed: ${e.message}`);
+    updateSyncIndicator('error', 'Drive folder creation failed');
+    return false;
   }
 }
 
