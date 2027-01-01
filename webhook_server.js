@@ -1007,15 +1007,7 @@ app.get('/api/test/token', (req, res) => {
       "techName": "Jane Smith",
       "taskIds": task_ids,
       "trade": "Plumbing",
-      "tripNumber": 1,
-      "issueDescriptions": {
-        "12888888": "Kitchen sink leaking under cabinet - water pooling on floor",
-        "12888889": "Bathroom toilet running continuously - flapper valve needs replacement"
-      },
-      "technicianInstructions": {
-        "12888888": "Check supply lines and P-trap. Replace corroded fittings. Test for leaks after repair.",
-        "12888889": "Remove tank lid, inspect flapper and chain. Replace flapper if worn. Adjust chain length. Verify proper flush."
-      }
+      "tripNumber": 1
     };
     
     const token = generateSignedToken({
