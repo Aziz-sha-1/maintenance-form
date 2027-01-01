@@ -310,8 +310,8 @@ function verifySignedToken(token) {
   if (payload.iss !== ISSUER) return null;
   if (payload.aud !== AUDIENCE) return null;
 
-  const exp = Number(payload.exp);
-  const iat = Number(payload.iat);
+  const exp = Number(payload.exp) * 1000; // JWT exp is seconds -> ms
+  const iat = Number(payload.iat) * 1000; // JWT iat is seconds -> ms
   const now = nowMs();
   if (!Number.isFinite(exp) || now > exp) return { error: 'TOKEN_EXPIRED', payload };
   if (!Number.isFinite(iat) || iat > now + 60000) return { error: 'TOKEN_FUTURE', payload }; // 1min clock skew tolerance
