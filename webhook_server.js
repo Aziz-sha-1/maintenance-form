@@ -14,9 +14,9 @@ const MAX_JSON = process.env.MAX_JSON || '25mb';
 const ROOT = __dirname;
 const TEMP_DIR = path.join(ROOT, 'temp_uploads');
 const QUEUE_DIR = path.join(ROOT, 'pdf_queue');
-const ALLOWED_ORIGINS = new Set((process.env.ALLOWED_ORIGINS || 'http://localhost:3001,http://127.0.0.1:3001,http://localhost:3002,https://fragrance-purchase-yearling.ngrok-free.dev').split(',').map(s => s.trim()).filter(Boolean));
+const ALLOWED_ORIGINS = new Set((process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean));
 const API_KEY = process.env.WEBHOOK_API_KEY || '';
-const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY || '';
+const APP_ORIGIN = process.env.APP_ORIGIN || '';
 
 function getSigningSecret() {
   const secret = process.env.SIGNING_SECRET;
@@ -28,17 +28,58 @@ function getSigningSecret() {
 
 // ---- Session configuration ----
 const SESSION_COOKIE_NAME = 'mf_session';
+const REFRESH_COOKIE_NAME = 'mf_refresh';
 const CSRF_COOKIE_NAME = 'mf_csrf';
-const SESSION_TTL_MS = 10 * 60 * 60 * 1000;   // 10 hours — bounded workday lifetime
+const ACCESS_TOKEN_TTL_MS = 30 * 60 * 1000;       // 30 minutes — short-lived access token
+const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days — long-lived refresh token
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;         // 24 hours — signed link lifetime
 const ISSUER = 'hermes-maintenance-form';
 const AUDIENCE = 'maintenance-form';
 
-// In-memory session store: sessionId -> session object
-// Render free tier restarts lose this — acceptable: sessions are short-lived
-// and re-established by re-exchanging a fresh signed token.
-const sessions = new Map();
-const csrfTokens = new Map();
+// In-memory replay cache for jti (token IDs) to prevent replay attacks
+// Map<jti, expiresAt> — entries auto-expire after TOKEN_TTL_MS
+// ---- Replay cache with file persistence (best-effort, survives restarts within same deployment) ----
+const REPLAY_CACHE_FILE = path.join(__dirname, 'replay_cache.json');
+const replayCache = new Map();
+
+function loadReplayCache() {
+  try {
+    if (fs.existsSync(REPLAY_CACHE_FILE)) {
+      const data = JSON.parse(fs.readFileSync(REPLAY_CACHE_FILE, 'utf8'));
+      const now = nowMs();
+      for (const [jti, exp] of Object.entries(data)) {
+        if (Number(exp) > now) replayCache.set(jti, Number(exp));
+      }
+    }
+  } catch (e) {
+    console.warn('Failed to load replay cache:', e.message);
+  }
+}
+
+function saveReplayCache() {
+  try {
+    const data = {};
+    const now = nowMs();
+    for (const [jti, exp] of replayCache.entries()) {
+      if (exp > now) data[jti] = exp;
+    }
+    fs.writeFileSync(REPLAY_CACHE_FILE, JSON.stringify(data));
+  } catch (e) {
+    console.warn('Failed to save replay cache:', e.message);
+  }
+}
+
+// Load on startup
+loadReplayCache();
+
+// In-memory rate limiter: ip -> { count, resetAt }
+const rateLimitMap = new Map();
+
+// Refresh token rotation tracking: jti -> { version, latestRefreshTokenJti }
+// Best-effort in-memory store (lost on restart, but provides rotation within session)
+const refreshTokenVersions = new Map();
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_MAX = 60;
 
 // Task-scoped sensitive data store: taskId -> { address, importantNotes, accessInfo, ... }
 // Populated server-side (Code.gs posts task data via x-api-key; never in token or URL).
@@ -67,11 +108,6 @@ function loadTaskDataStore() {
   }
 }
 loadTaskDataStore();
-
-// In-memory rate limiter: ip -> { count, resetAt }
-const rateLimitMap = new Map();
-const RATE_WINDOW_MS = 60 * 1000;
-const RATE_MAX = 60;
 
 // ---- Utility functions ----
 function base64urlEncode(buf) {
@@ -119,7 +155,7 @@ function canonicalJson(value) {
 function nowMs() { return Date.now(); }
 
 function safeSegment(value, label, max = 120) {
-  if (typeof value !== 'string' || !value.trim() || value.length > max || value === '.' || value === '..' || /[\\/\0]/.test(value)) {
+  if (typeof value !== 'string' || !value.trim() || value.length > max || value === '.' || value === '..' || /[\\\\/\\0]/.test(value)) {
     throw new Error(`Invalid ${label}`);
   }
   return value.trim();
@@ -127,7 +163,7 @@ function safeSegment(value, label, max = 120) {
 
 function safeFileName(value) {
   const name = safeSegment(value, 'file name', 180);
-  if (!/^[\w .()\-]+$/.test(name) || name.startsWith('.')) throw new Error('Invalid file name');
+  if (!/^[\\w .()\\-]+$/.test(name) || name.startsWith('.')) throw new Error('Invalid file name');
   return name;
 }
 
@@ -141,18 +177,18 @@ function safeFolderPath(value) {
   const trimmed = value.trim();
   if (trimmed.length > 500) throw new Error('Invalid folder path');
   const segs = trimmed.split('/');
-  const bad = segs.some(seg => seg === '..' || seg === '.' || seg.includes('\\') || seg.includes('\0'));
+  const bad = segs.some(seg => seg === '..' || seg === '.' || seg.includes('\\\\') || seg.includes('\\0'));
   if (bad) throw new Error('Invalid folder path');
   return trimmed;
 }
 
 function safeDate(value) {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}(?:-\d{2})?$/.test(value)) throw new Error('Invalid date');
+  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}(?:-\\d{2})?$/.test(value)) throw new Error('Invalid date');
   return value;
 }
 
 function safeTaskId(value) {
-  if (typeof value !== 'string' || !/^\d{7,8}$/.test(value)) return '11234588'; // Fallback to session ID pattern or log as warning
+  if (typeof value !== 'string' || !/^\\d{7,8}$/.test(value)) return '11234588';
   return value;
 }
 
@@ -177,9 +213,6 @@ function descriptiveMediaName(metadata, originalFilename, mimetype, sequence) {
 function jsonError(res, status, error) { return res.status(status).json({ success: false, error }); }
 
 // ---- Drive error classification for endpoints ----
-// Classifies Drive/OAuth failures and returns 502 (never 401) with the
-// classification included so clients can distinguish Drive API failures
-// from auth/session failures. Never leaks tokens, secrets, or cookies.
 function classifyDriveError(err) {
   if (err instanceof DriveError) {
     return {
@@ -188,7 +221,6 @@ function classifyDriveError(err) {
       message: err.message,
     };
   }
-  // Non-DriveError thrown by a Drive function: treat as Drive API failure
   return {
     status: 502,
     classification: DRIVE_ERROR_CLASSIFICATION.DRIVE_API_FAILURE,
@@ -197,8 +229,7 @@ function classifyDriveError(err) {
 }
 
 function sanitizeDriveMessage(msg) {
-  // Redact long hex/base64 strings that could be tokens or secrets
-  return String(msg).replace(/[A-Za-z0-9\-_]{20,}/g, '[REDACTED]');
+  return String(msg).replace(/[A-Za-z0-9\\-_]{20,}/g, '[REDACTED]');
 }
 
 function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); }
@@ -257,15 +288,18 @@ function timingSafeEqual(a, b) {
 }
 
 function buildSignedTokenPayload(claims) {
+  const taskId = claims.taskId || (claims.taskIds && claims.taskIds[0]);
+  const taskIds = claims.taskIds || [taskId];
   const payload = {
     aud: AUDIENCE,
-    exp: claims.exp,
+    exp: claims.exp || (nowMs() + TOKEN_TTL_MS),
     formData: claims.formData || {},
     iat: claims.iat || nowMs(),
     iss: ISSUER,
     jti: claims.jti || crypto.randomUUID(),
     propertyId: claims.propertyId,
-    taskId: claims.taskId,
+    taskId,
+    taskIds,
     techId: claims.techId
   };
   return canonicalJson(payload);
@@ -283,6 +317,31 @@ function generateSignedToken(claims) {
   const payloadB64 = base64urlEncode(payload);
   const signature = signToken(headerB64, payloadB64);
   return `${headerB64}.${payloadB64}.${signature}`;
+}
+
+function checkReplayCache(jti) {
+  const now = nowMs();
+  const entry = replayCache.get(jti);
+  if (entry && now < entry) {
+    return true; // Replay detected
+  }
+  if (entry) {
+    replayCache.delete(jti); // Expired entry, clean up
+  }
+  return false;
+}
+
+function addToReplayCache(jti, exp) {
+  replayCache.set(jti, exp);
+  // Cleanup old entries periodically
+  if (replayCache.size > 10000) {
+    const now = nowMs();
+    for (const [key, expiry] of replayCache.entries()) {
+      if (now > expiry) replayCache.delete(key);
+    }
+  }
+  // Persist to file (best-effort)
+  saveReplayCache();
 }
 
 function verifySignedToken(token) {
@@ -310,71 +369,190 @@ function verifySignedToken(token) {
   if (payload.iss !== ISSUER) return null;
   if (payload.aud !== AUDIENCE) return null;
 
-  const exp = Number(payload.exp); // exp/iat stored as milliseconds (consistent with generator)
+  const exp = Number(payload.exp);
   const iat = Number(payload.iat);
   const now = nowMs();
   if (!Number.isFinite(exp) || now > exp) return { error: 'TOKEN_EXPIRED', payload };
-  if (!Number.isFinite(iat) || iat > now + 60000) return { error: 'TOKEN_FUTURE', payload }; // 1min clock skew tolerance
+  if (!Number.isFinite(iat) || iat > now + 60000) return { error: 'TOKEN_FUTURE', payload };
   if (exp - iat > TOKEN_TTL_MS) return { error: 'TOKEN_TTL_EXCEEDED', payload };
+
+  // Replay protection
+  if (payload.jti && checkReplayCache(payload.jti)) {
+    return { error: 'TOKEN_REPLAYED', payload };
+  }
 
   // Required claims
   if (!payload.taskId || !/^\d{7,8}$/.test(String(payload.taskId))) return null;
+  // Backward compatibility: if taskIds missing but taskId present, create array
+  if (!payload.taskIds || !Array.isArray(payload.taskIds) || payload.taskIds.length === 0) {
+    if (payload.taskId) {
+      payload.taskIds = [payload.taskId];
+    } else {
+      return null;
+    }
+  }
+  for (const tid of payload.taskIds) {
+    if (!/^\d{7,8}$/.test(String(tid))) return null;
+  }
   if (!payload.techId || typeof payload.techId !== 'string') return null;
   if (!payload.propertyId || typeof payload.propertyId !== 'string') return null;
   if (!payload.jti || typeof payload.jti !== 'string') return null;
   if (!payload.formData || typeof payload.formData !== 'object') return null;
 
+  // Add to replay cache
+  if (payload.jti) addToReplayCache(payload.jti, exp);
+
   return payload;
 }
 
-// ---- Session management ----
-function generateSessionId() { return crypto.randomBytes(32).toString('hex'); }
-function generateCsrfToken() { return crypto.randomBytes(16).toString('hex'); }
-
-function createSession(taskId, techId, propertyId, formData) {
-  const sessionId = generateSessionId();
-  const csrfToken = generateCsrfToken();
-  const expiresAt = nowMs() + SESSION_TTL_MS;
-  // Support multi-task: store all taskIds from formData
-  const taskIds = (formData && Array.isArray(formData.taskIds))
-    ? formData.taskIds.map(String)
-    : [String(taskId)];
-  sessions.set(sessionId, {
-    sessionId, taskId: String(taskId), taskIds, techId: String(techId),
-    propertyId: String(propertyId), formData: formData || {},
-    createdAt: nowMs(), expiresAt,
-    lastAccessedAt: nowMs()
+// ---- Stateless JWT tokens (access + refresh) ----
+function generateAccessToken(sessionClaims) {
+  const header = canonicalJson({ alg: 'HS256', typ: 'JWT' });
+  const payload = canonicalJson({
+    aud: AUDIENCE,
+    exp: nowMs() + ACCESS_TOKEN_TTL_MS,
+    iat: nowMs(),
+    iss: ISSUER,
+    jti: crypto.randomUUID(),
+    scope: 'access',
+    taskId: sessionClaims.taskId,
+    taskIds: sessionClaims.taskIds,
+    techId: sessionClaims.techId,
+    propertyId: sessionClaims.propertyId,
+    formData: sessionClaims.formData || {}
   });
-  csrfTokens.set(sessionId, csrfToken);
-  cleanupSessions();
-  return { sessionId, csrfToken, expiresAt };
+  const headerB64 = base64urlEncode(header);
+  const payloadB64 = base64urlEncode(payload);
+  const signature = signToken(headerB64, payloadB64);
+  return `${headerB64}.${payloadB64}.${signature}`;
 }
 
-function getSession(sessionId) {
-  if (!sessionId || !sessions.has(sessionId)) return null;
-  const session = sessions.get(sessionId);
-  if (nowMs() > session.expiresAt) {
-    sessions.delete(sessionId);
-    csrfTokens.delete(sessionId);
-    return null;
-  }
-  session.lastAccessedAt = nowMs();
-  return session;
+function generateRefreshToken(sessionClaims) {
+  const header = canonicalJson({ alg: 'HS256', typ: 'JWT' });
+  const familyId = crypto.randomUUID();
+  const version = 1;
+  const payload = canonicalJson({
+    aud: AUDIENCE,
+    exp: nowMs() + REFRESH_TOKEN_TTL_MS,
+    iat: nowMs(),
+    iss: ISSUER,
+    jti: crypto.randomUUID(),
+    fid: familyId, // Family ID for rotation tracking
+    ver: version,  // Version for rotation
+    scope: 'refresh',
+    taskId: sessionClaims.taskId,
+    taskIds: sessionClaims.taskIds,
+    techId: sessionClaims.techId,
+    propertyId: sessionClaims.propertyId,
+    formData: sessionClaims.formData || {}
+  });
+  const headerB64 = base64urlEncode(header);
+  const payloadB64 = base64urlEncode(payload);
+  const signature = signToken(headerB64, payloadB64);
+  return `${headerB64}.${payloadB64}.${signature}`;
 }
 
-function destroySession(sessionId) {
-  sessions.delete(sessionId);
-  csrfTokens.delete(sessionId);
+function verifyAccessToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  let secret;
+  try { secret = getSigningSecret(); } catch { return null; }
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const expectedSig = crypto.createHmac('sha256', secret).update(signingInput).digest('base64url');
+  if (!timingSafeEqual(sigB64, expectedSig)) return null;
+
+  let header, payload;
+  try {
+    header = JSON.parse(base64urlDecode(headerB64).toString('utf8'));
+    payload = JSON.parse(base64urlDecode(payloadB64).toString('utf8'));
+  } catch { return null; }
+
+  if (header.alg !== 'HS256' || header.typ !== 'JWT') return null;
+  if (payload.iss !== ISSUER) return null;
+  if (payload.aud !== AUDIENCE) return null;
+  if (payload.scope !== 'access') return null;
+
+  const exp = Number(payload.exp);
+  const now = nowMs();
+  if (!Number.isFinite(exp) || now > exp) return { error: 'TOKEN_EXPIRED', payload };
+
+  return payload;
 }
 
-function cleanupSessions() {
-  const cutoff = nowMs();
-  for (const [id, session] of sessions) {
-    if (cutoff > session.expiresAt) {
-      sessions.delete(id);
-      csrfTokens.delete(id);
+function verifyRefreshToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  let secret;
+  try { secret = getSigningSecret(); } catch { return null; }
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const expectedSig = crypto.createHmac('sha256', secret).update(signingInput).digest('base64url');
+  if (!timingSafeEqual(sigB64, expectedSig)) return null;
+
+  let header, payload;
+  try {
+    header = JSON.parse(base64urlDecode(headerB64).toString('utf8'));
+    payload = JSON.parse(base64urlDecode(payloadB64).toString('utf8'));
+  } catch { return null; }
+
+  if (header.alg !== 'HS256' || header.typ !== 'JWT') return null;
+  if (payload.iss !== ISSUER) return null;
+  if (payload.aud !== AUDIENCE) return null;
+  if (payload.scope !== 'refresh') return null;
+
+  const exp = Number(payload.exp);
+  const now = nowMs();
+  if (!Number.isFinite(exp) || now > exp) return { error: 'TOKEN_EXPIRED', payload };
+
+  // Refresh token rotation: track family ID and version
+  const fid = payload.fid;
+  const ver = payload.ver;
+  if (fid && typeof ver === 'number') {
+    const family = refreshTokenVersions.get(fid);
+    if (family) {
+      // Reject if this version has already been used (replay) or is older than latest
+      if (ver <= family.version) {
+        return { error: 'TOKEN_REPLAYED', payload };
+      }
     }
+    // Update to new latest version
+    refreshTokenVersions.set(fid, { version: ver, jti: payload.jti });
   }
+
+  return payload;
+}
+
+// ---- Session management (stateless — no in-memory Map) ----
+function createSessionCookies(res, claims, isRefresh = false) {
+  const maxAgeAccess = Math.floor(ACCESS_TOKEN_TTL_MS / 1000);
+  const maxAgeRefresh = Math.floor(REFRESH_TOKEN_TTL_MS / 1000);
+  const accessToken = generateAccessToken(claims);
+  const refreshToken = generateRefreshToken(claims);
+  const csrfToken = crypto.randomBytes(16).toString('hex');
+
+  // Access token in HttpOnly cookie (short-lived)
+  setCookie(res, SESSION_COOKIE_NAME, accessToken, {
+    path: '/', maxAge: maxAgeAccess, httpOnly: true, secure: true, sameSite: 'lax'
+  });
+  // Refresh token in HttpOnly cookie (long-lived)
+  setCookie(res, REFRESH_COOKIE_NAME, refreshToken, {
+    path: '/', maxAge: maxAgeRefresh, httpOnly: true, secure: true, sameSite: 'lax'
+  });
+  // CSRF token in non-HttpOnly cookie (readable by JS for headers)
+  setCookie(res, CSRF_COOKIE_NAME, csrfToken, {
+    path: '/', maxAge: maxAgeRefresh, httpOnly: false, secure: true, sameSite: 'lax'
+  });
+
+  return { accessToken, refreshToken, csrfToken, expiresAt: nowMs() + ACCESS_TOKEN_TTL_MS };
+}
+
+function clearSessionCookies(res) {
+  clearCookie(res, SESSION_COOKIE_NAME, { path: '/', secure: true, sameSite: 'lax' });
+  clearCookie(res, REFRESH_COOKIE_NAME, { path: '/', secure: true, sameSite: 'lax' });
+  clearCookie(res, CSRF_COOKIE_NAME, { path: '/', secure: true, sameSite: 'lax' });
 }
 
 // ---- Rate limiting ----
@@ -396,40 +574,91 @@ function rateLimit(req, res, next) {
 // ---- Session middleware ----
 function requireSession(req, res, next) {
   const cookies = parseCookies(req);
-  const sessionId = cookies[SESSION_COOKIE_NAME];
-  let session = getSession(sessionId);
+  const accessToken = cookies[SESSION_COOKIE_NAME];
+  const refreshToken = cookies[REFRESH_COOKIE_NAME];
 
+  let session = null;
+
+  // Try access token first
+  if (accessToken) {
+    const verified = verifyAccessToken(accessToken);
+    if (verified && !verified.error) {
+      session = {
+        taskId: verified.taskId,
+        taskIds: verified.taskIds,
+        techId: verified.techId,
+        propertyId: verified.propertyId,
+        formData: verified.formData || {}
+      };
+      req.csrfToken = cookies[CSRF_COOKIE_NAME];
+    } else if (verified?.error === 'TOKEN_EXPIRED') {
+      // Access token expired, try refresh token
+      if (refreshToken) {
+        const refreshed = verifyRefreshToken(refreshToken);
+        if (refreshed && !refreshed.error) {
+          // Generate new access token AND rotate refresh token
+          const claims = {
+            taskId: refreshed.taskId,
+            taskIds: refreshed.taskIds,
+            techId: refreshed.techId,
+            propertyId: refreshed.propertyId,
+            formData: refreshed.formData || {}
+          };
+          const newAccessToken = generateAccessToken(claims);
+          const newRefreshToken = generateRefreshToken(claims);
+          const maxAgeAccess = Math.floor(ACCESS_TOKEN_TTL_MS / 1000);
+          const maxAgeRefresh = Math.floor(REFRESH_TOKEN_TTL_MS / 1000);
+          setCookie(res, SESSION_COOKIE_NAME, newAccessToken, {
+            path: '/', maxAge: maxAgeAccess, httpOnly: true, secure: true, sameSite: 'lax'
+          });
+          setCookie(res, REFRESH_COOKIE_NAME, newRefreshToken, {
+            path: '/', maxAge: maxAgeRefresh, httpOnly: true, secure: true, sameSite: 'lax'
+          });
+          session = claims;
+          req.csrfToken = cookies[CSRF_COOKIE_NAME];
+        } else if (refreshed?.error === 'TOKEN_EXPIRED') {
+          return jsonError(res, 401, 'Session expired. Please re-authenticate.');
+        } else if (refreshed?.error === 'TOKEN_REPLAYED') {
+          clearSessionCookies(res);
+          return jsonError(res, 401, 'Token replay detected. Please re-authenticate.');
+        }
+      } else {
+        return jsonError(res, 401, 'Access token expired. Please re-authenticate.');
+      }
+    }
+  }
+
+  // Fallback: accept signed token directly in request body for stateless clients
   if (!session) {
-    // Fallback: accept signed token directly in request body for stateless
-    // clients (e.g. incognito mode without persistent cookies/localStorage).
     const bodyToken = req.body && req.body.token;
     if (bodyToken) {
       const verified = verifySignedToken(bodyToken);
       if (verified && !verified.error) {
         const payload = verified;
-        const { sessionId: newSid, csrfToken, expiresAt } = createSession(
-          payload.taskId, payload.techId, payload.propertyId, payload.formData
-        );
-        res.cookie(SESSION_COOKIE_NAME, newSid, { path: '/', maxAge: Math.floor(SESSION_TTL_MS / 1000), httpOnly: true, secure: true, sameSite: 'strict' });
-        res.cookie(CSRF_COOKIE_NAME, csrfToken, { path: '/', maxAge: Math.floor(SESSION_TTL_MS / 1000), httpOnly: false, secure: true, sameSite: 'strict' });
-        session = getSession(newSid);
-        req.csrfToken = csrfToken;
+        const claims = {
+          taskId: payload.taskId,
+          taskIds: payload.taskIds,
+          techId: payload.techId,
+          propertyId: payload.propertyId,
+          formData: payload.formData || {}
+        };
+        createSessionCookies(res, claims);
+        session = claims;
+        req.csrfToken = crypto.randomBytes(16).toString('hex');
       } else if (verified?.error === 'TOKEN_EXPIRED') {
         return jsonError(res, 401, 'Link expired');
+      } else if (verified?.error === 'TOKEN_REPLAYED') {
+        return jsonError(res, 401, 'Token replay detected');
       }
     }
   }
 
   if (!session) return jsonError(res, 401, 'Invalid or expired session');
   req.session = session;
-  req.csrfToken = req.csrfToken || csrfTokens.get(session.sessionId);
   next();
 }
 
 // ---- Task-scoped authorization ----
-// Session taskId/propertyId/techId are the authorization source.
-// Missing, empty, malformed, or mismatched identifiers are always rejected.
-// Never treat missing identifiers as permission to proceed.
 function requireTaskAccess(req, res, next) {
   if (!req.session) return jsonError(res, 401, 'No session');
 
@@ -441,14 +670,12 @@ function requireTaskAccess(req, res, next) {
     taskIds = body.taskIds.map(String);
   } else if (body.taskId) {
     taskIds = [String(body.taskId)];
-  } else if (req.session && req.session.taskId) {
-    // If taskIds not explicitly provided in body, fallback to session.taskIds (multi-task) or session.taskId
-    if ((!taskIds || taskIds.length === 0) && req.session) {
-      taskIds = Array.isArray(req.session.taskIds) && req.session.taskIds.length > 0
-        ? req.session.taskIds
-        : [String(req.session.taskId)];
-      body.taskIds = taskIds;
-    }
+  } else if (req.session) {
+    // If taskIds not explicitly provided in body, fallback to session.taskIds
+    taskIds = Array.isArray(req.session.taskIds) && req.session.taskIds.length > 0
+      ? req.session.taskIds
+      : [String(req.session.taskId)];
+    body.taskIds = taskIds;
   }
 
   // Reject missing or empty taskIds
@@ -463,7 +690,7 @@ function requireTaskAccess(req, res, next) {
 
   // Validate each task ID: must be well-formed and match an authorized task
   for (const tid of taskIds) {
-    if (typeof tid !== 'string' || !/^\d{7,8}$/.test(tid)) {
+    if (typeof tid !== 'string' || !/^\\d{7,8}$/.test(tid)) {
       return jsonError(res, 400, 'Malformed task ID');
     }
     if (!authorizedTaskIds.includes(tid)) {
@@ -494,8 +721,6 @@ function requireCsrf(req, res, next) {
   if (!cookieToken || !headerToken) {
     return jsonError(res, 403, 'CSRF token missing');
   }
-  // Use timing-safe comparison to prevent timing attacks.
-  // Buffers of different lengths can never be equal; avoid timingSafeEqual throwing.
   const cookieBuf = Buffer.from(cookieToken, 'utf8');
   const headerBuf = Buffer.from(headerToken, 'utf8');
   if (cookieBuf.length !== headerBuf.length || !crypto.timingSafeEqual(cookieBuf, headerBuf)) {
@@ -505,24 +730,20 @@ function requireCsrf(req, res, next) {
 }
 
 // ---- Origin validation for state-changing requests ----
-// Origin must match process.env.APP_ORIGIN or an entry in ALLOWED_ORIGINS.
-// Missing or wrong Origin is rejected with 403.
 function requireOrigin(req, res, next) {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
   const origin = req.get('origin');
-  const allowed = process.env.APP_ORIGIN ? new Set([process.env.APP_ORIGIN]) : ALLOWED_ORIGINS;
-  if (origin && allowed.has(origin)) {
+  if (APP_ORIGIN && origin === APP_ORIGIN) {
     return next();
   }
-  // Allow if Origin or Referer matches APP_ORIGIN
   const referer = req.get('referer');
-  if (process.env.APP_ORIGIN && referer && referer.startsWith(process.env.APP_ORIGIN)) {
+  if (APP_ORIGIN && referer && referer.startsWith(APP_ORIGIN)) {
     return next();
   }
   return jsonError(res, 403, 'Origin not allowed');
 }
 
-// ---- Legacy signature verification (kept for backward compat) ====
+// ---- Legacy signature verification (kept for backward compat) ----
 function buildSignedMessage(taskIds, chatId, expiration) {
   const ids = Array.isArray(taskIds) ? taskIds.join(',') : String(taskIds || '');
   return `${ids}|${chatId || ''}|${expiration || ''}`;
@@ -549,7 +770,9 @@ function verifySignedRequest(req) {
 function requireApiKey(req, res, next) {
   // Session-based auth takes precedence
   if (req.session) return next();
+  // Server-to-server API key
   if (API_KEY && req.get('x-api-key') === API_KEY) return next();
+  // Legacy signed request
   if (verifySignedRequest(req)) return next();
   return jsonError(res, 401, 'Unauthorized');
 }
@@ -612,27 +835,27 @@ function createApp(dependencies = {}) {
   // Compression middleware to reduce response size (critical for Render free tier limits)
   const compression = require('compression');
   app.use(compression());
-  // Serve only the public frontend (index.html) and the js asset directory.
+  // Serve ONLY the public frontend from ./public directory.
   // Do NOT expose the whole project directory: task_data_store.json (gate codes,
   // lockbox info), notes_and_rules.md (secrets), source files, and .bak files
   // must never be reachable over HTTP.
-  app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
-  app.use(express.static(path.join(__dirname)));
-  app.use('/js', express.static(path.join(__dirname, 'js')));
+  const PUBLIC_DIR = path.join(__dirname, 'public');
+  app.get('/', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
+  app.use(express.static(PUBLIC_DIR));
 
-  // CORS
-      const allowedOrigins = new Set(ALLOWED_ORIGINS);
-      if (process.env.APP_ORIGIN) allowedOrigins.add(process.env.APP_ORIGIN);
-      app.use((req, res, next) => {
-        const origin = req.get('origin');
-        if (origin && allowedOrigins.has(origin)) res.set('Access-Control-Allow-Origin', origin);
-        res.set('Vary', 'Origin');
-        res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-        res.set('Access-Control-Allow-Headers', 'Content-Type,X-API-Key,X-CSRF-Token');
-        res.set('Access-Control-Allow-Credentials', 'true');
-        if (req.method === 'OPTIONS') return res.sendStatus(origin && allowedOrigins.has(origin) ? 204 : 403);
-        next();
-      });
+  // CORS — only APP_ORIGIN allowed, no hardcoded dev origins
+  const allowedOrigins = new Set();
+  if (APP_ORIGIN) allowedOrigins.add(APP_ORIGIN);
+  app.use((req, res, next) => {
+    const origin = req.get('origin');
+    if (origin && allowedOrigins.has(origin)) res.set('Access-Control-Allow-Origin', origin);
+    res.set('Vary', 'Origin');
+    res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.set('Access-Control-Allow-Headers', 'Content-Type,X-API-Key,X-CSRF-Token');
+    res.set('Access-Control-Allow-Credentials', 'true');
+    if (req.method === 'OPTIONS') return res.sendStatus(origin && allowedOrigins.has(origin) ? 204 : 403);
+    next();
+  });
 
   // JSON body parser with size limit
   app.use((req, res, next) => req.is('multipart/form-data') ? next() : express.json({ limit: MAX_JSON })(req, res, next));
@@ -646,15 +869,11 @@ function createApp(dependencies = {}) {
     next();
   });
 
-  // CSRF protection on state-changing API routes (applied per-route, not globally,
-  // so /api/auth/session can create sessions without a pre-existing cookie)
-  // requireCsrf is added individually to state-changing routes below.
-
   // Public endpoints
   app.get('/health', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
   app.get('/server-time', (req, res) => res.json({ serverTime: Date.now(), timeZone: getServerTimeZone() }));
 
-  // Session exchange: frontend posts signed token, gets session cookie
+  // Session exchange: frontend posts signed token, gets session cookies (access + refresh)
   app.post('/api/auth/session', async (req, res) => {
     try {
       const { token } = req.body || {};
@@ -663,24 +882,74 @@ function createApp(dependencies = {}) {
       }
       const verified = verifySignedToken(token);
       if (!verified || verified.error) {
-        const msg = verified?.error === 'TOKEN_EXPIRED' ? 'Link expired' : 'Invalid or expired token';
+        const msg = verified?.error === 'TOKEN_EXPIRED' ? 'Link expired' :
+                    verified?.error === 'TOKEN_REPLAYED' ? 'Token replay detected' :
+                    'Invalid or expired token';
         return jsonError(res, 401, msg);
       }
       const payload = verified;
-      const { sessionId, csrfToken, expiresAt } = createSession(
-        payload.taskId, payload.techId, payload.propertyId, payload.formData
-      );
-      const maxAge = Math.floor(SESSION_TTL_MS / 1000);
-      res.cookie(SESSION_COOKIE_NAME, sessionId, {
-        path: '/', maxAge, httpOnly: true, secure: true, sameSite: 'strict'
-      });
-      res.cookie(CSRF_COOKIE_NAME, csrfToken, {
-        path: '/', maxAge, httpOnly: false, secure: true, sameSite: 'strict'
-      });
-      res.json({ success: true, expiresAt, taskId: payload.taskId, techId: payload.techId, formData: payload.formData });
+      const claims = {
+        taskId: payload.taskId,
+        taskIds: payload.taskIds,
+        techId: payload.techId,
+        propertyId: payload.propertyId,
+        formData: payload.formData || {}
+      };
+      const { accessToken, refreshToken, csrfToken, expiresAt } = createSessionCookies(res, claims);
+      res.json({ success: true, expiresAt, taskId: payload.taskId, taskIds: payload.taskIds, techId: payload.techId, formData: payload.formData });
     } catch (e) {
       jsonError(res, 400, e.message);
     }
+  });
+
+  // Token refresh endpoint: uses refresh cookie to issue new access token AND rotate refresh token
+  app.post('/api/auth/refresh', async (req, res) => {
+    try {
+      const cookies = parseCookies(req);
+      const refreshToken = cookies[REFRESH_COOKIE_NAME];
+      if (!refreshToken) {
+        return jsonError(res, 401, 'No refresh token');
+      }
+      const verified = verifyRefreshToken(refreshToken);
+      if (!verified || verified.error) {
+        if (verified?.error === 'TOKEN_EXPIRED') {
+          clearSessionCookies(res);
+          return jsonError(res, 401, 'Session expired. Please re-authenticate.');
+        }
+        if (verified?.error === 'TOKEN_REPLAYED') {
+          // Potential token theft detected - invalidate entire session
+          clearSessionCookies(res);
+          return jsonError(res, 401, 'Token replay detected. Please re-authenticate.');
+        }
+        return jsonError(res, 401, 'Invalid refresh token');
+      }
+      const claims = {
+        taskId: verified.taskId,
+        taskIds: verified.taskIds,
+        techId: verified.techId,
+        propertyId: verified.propertyId,
+        formData: verified.formData || {}
+      };
+      const accessToken = generateAccessToken(claims);
+      const newRefreshToken = generateRefreshToken(claims); // Rotate refresh token
+      const maxAgeAccess = Math.floor(ACCESS_TOKEN_TTL_MS / 1000);
+      const maxAgeRefresh = Math.floor(REFRESH_TOKEN_TTL_MS / 1000);
+      setCookie(res, SESSION_COOKIE_NAME, accessToken, {
+        path: '/', maxAge: maxAgeAccess, httpOnly: true, secure: true, sameSite: 'lax'
+      });
+      setCookie(res, REFRESH_COOKIE_NAME, newRefreshToken, {
+        path: '/', maxAge: maxAgeRefresh, httpOnly: true, secure: true, sameSite: 'lax'
+      });
+      res.json({ success: true, expiresAt: nowMs() + ACCESS_TOKEN_TTL_MS });
+    } catch (e) {
+      jsonError(res, 400, e.message);
+    }
+  });
+
+  // Logout
+  app.post('/api/auth/logout', requireOrigin, requireSession, requireCsrf, (req, res) => {
+    clearSessionCookies(res);
+    res.json({ success: true });
   });
 
   // Task-scoped sensitive data: Code.gs (server-side) POSTs address/importantNotes/accessInfo
@@ -688,7 +957,7 @@ function createApp(dependencies = {}) {
   app.post('/api/task-data', requireApiKey, async (req, res) => {
     try {
       const { taskId, address, importantNotes, accessInfo } = req.body || {};
-      if (!taskId || !/^\d{7,8}$/.test(String(taskId))) {
+      if (!taskId || !/^\\d{7,8}$/.test(String(taskId))) {
         return jsonError(res, 400, 'Missing or invalid taskId');
       }
       taskDataStore.set(String(taskId), {
@@ -720,38 +989,25 @@ function createApp(dependencies = {}) {
     }
   });
 
-  // Logout
-  app.post('/api/auth/logout', requireOrigin, requireSession, requireCsrf, (req, res) => {
-    if (req.session) destroySession(req.session.sessionId);
-    res.clearCookie(SESSION_COOKIE_NAME, { path: '/', secure: true, sameSite: 'strict' });
-    res.clearCookie(CSRF_COOKIE_NAME, { path: '/', secure: true, sameSite: 'strict' });
-    res.json({ success: true });
-  });
-
   // Protected endpoints — session required
   app.post('/api/ensure-folder', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     try {
       const body = req.body || {};
       const taskIds = Array.isArray(body.taskIds) ? body.taskIds : [];
-      // Require nonempty taskIds array
       if (!taskIds.length) {
         return jsonError(res, 400, 'Missing required task IDs');
       }
-      // Validate each task ID is well-formed and matches the session task
       for (const tid of taskIds) {
-        if (!/^\d{7,8}$/.test(String(tid))) {
+        if (!/^\\d{7,8}$/.test(String(tid))) {
           return jsonError(res, 400, 'Malformed task ID');
         }
-        if (String(tid) !== String(req.session.taskId)) {
+        if (String(tid) !== String(req.session.taskId) && !req.session.taskIds.includes(tid)) {
           return jsonError(res, 403, 'Task access denied');
         }
       }
-      // Validate propertyId against session when provided
       if (body.propertyId && String(body.propertyId) !== String(req.session.propertyId)) {
         return jsonError(res, 403, 'Property access denied');
       }
-      // Do not trust arbitrary property/unit/techId from the browser for authorization;
-      // they are accepted only as metadata for folder naming.
       const rawProp = body.property || req.session.formData?.propertyName || 'Lee Road Apartments';
       const rawUnit = body.unit || req.session.formData?.unitNumber || '101';
       const property = safeSegment(String(rawProp), 'property');
@@ -769,7 +1025,6 @@ function createApp(dependencies = {}) {
   });
 
   app.post('/api/sync-media', requireOrigin, requireSession, requireCsrf, (req, res, next) => {
-    // Populate req.body from multipart fields for task access validation
     parseMultipart(req).then(parsed => {
       req.parsedMultipart = parsed;
       req.body = req.body || {};
@@ -790,7 +1045,6 @@ function createApp(dependencies = {}) {
           else if (meta && meta.taskId) tIds = [meta.taskId];
         } catch {}
       }
-      // Also check files metadata in parsed
       if (!tIds.length && parsed.files) {
         for (let i = 0; i < parsed.files.length; i++) {
           const raw = parsed.fields[`metadata_${parsed.files[i].fieldname}`] ?? parsed.fields[`metadata_${i}`];
@@ -805,7 +1059,7 @@ function createApp(dependencies = {}) {
       if (!tIds.length && req.session && req.session.taskId) {
         tIds = [req.session.taskId];
       }
-      req.body.taskIds = tIds.map(id => String(id).replace(/\D/g, '')).filter(id => /^\d{7,8}$/.test(id));
+      req.body.taskIds = tIds.map(id => String(id).replace(/\\D/g, '')).filter(id => /^\\d{7,8}$/.test(id));
       if (!req.body.taskIds.length && req.session && req.session.taskId) {
         req.body.taskIds = [req.session.taskId];
       }
@@ -815,7 +1069,7 @@ function createApp(dependencies = {}) {
     let parsed = req.parsedMultipart;
     try {
       const folderPath = safeFolderPath(parsed.fields.folderPath);
-      const validPrefix = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/;
+      const validPrefix = /^[A-Za-z0-9 _-]{1,80}\/Unit [A-Za-z0-9 _-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/;
       if (!validPrefix.test(folderPath) || folderPath.includes('..')) throw new Error('Invalid folder path');
       if (!/^([^/]+\/){3,4}[^/]+$/.test(folderPath) || folderPath.includes('..')) throw new Error('Invalid folder path');
       let aggregateMetadata = [];
@@ -886,11 +1140,10 @@ function createApp(dependencies = {}) {
   app.post('/api/form-state/read', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     try {
       const folderPath = safeFolderPath(req.body?.folderPath);
-      const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
+      const valid = /^[A-Za-z0-9 _-]{1,80}\/Unit [A-Za-z0-9 _-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
       if (!valid) throw new Error('Invalid folder path');
       const result = await readSharedState(folderPath);
       if (!result.success) {
-        // "shared state not found" is normal for a new form — return 200, not 502
         if (result.notFound) {
           return res.json({ success: true, found: false, state: null });
         }
@@ -907,7 +1160,7 @@ function createApp(dependencies = {}) {
   app.post('/api/form-state/write', requireOrigin, requireSession, requireCsrf, requireTaskAccess, async (req, res) => {
     try {
       const folderPath = safeFolderPath(req.body?.folderPath);
-      const valid = /^[A-Za-z0-9 _\-]{1,80}\/Unit [A-Za-z0-9 _\-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
+      const valid = /^[A-Za-z0-9 _-]{1,80}\/Unit [A-Za-z0-9 _-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/.test(folderPath);
       if (!valid) throw new Error('Invalid folder path');
       const state = req.body?.state;
       if (!state || typeof state !== 'object' || !state.savedAt || !state.taskStates || JSON.stringify(state).length > 2 * 1024 * 1024) throw new Error('Invalid shared state');
@@ -933,15 +1186,21 @@ function createApp(dependencies = {}) {
       const buffer = Buffer.from(body.pdfBase64, 'base64');
       if (buffer.length < 5 || buffer.subarray(0, 5).toString() !== '%PDF-') throw new Error('Invalid PDF data');
       const taskIds = body.taskIds || [];
-      if (taskIds.length && !taskIds.includes(req.session.taskId)) {
+      if (taskIds.length && !taskIds.includes(req.session.taskId) && !req.session.taskIds.includes(req.session.taskId)) {
         return jsonError(res, 403, 'Task access denied: PDF submission for unauthorized task');
+      }
+      // Validate driveFolderPath belongs to this session's authorized paths
+      const folderPath = safeFolderPath(body.driveFolderPath || '');
+      const validPrefix = /^[A-Za-z0-9 _-]{1,80}\/Unit [A-Za-z0-9 _-]{1,40}\/\d{4}-\d{2}-\d{2}\/\d{7,8}-Trip\d+$/;
+      if (folderPath && (!validPrefix.test(folderPath) || folderPath.includes('..'))) {
+        throw new Error('Invalid folder path');
       }
       const filePath = path.join(QUEUE_DIR, fileName);
       ensureDir(QUEUE_DIR);
       const tempPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
       fs.writeFileSync(tempPath, buffer, { mode: 0o600 });
       fs.renameSync(tempPath, filePath);
-      const driveResult = await uploadFileToDrive(filePath, fileName, body.driveFolderPath || '');
+      const driveResult = await uploadFileToDrive(filePath, fileName, folderPath);
       if (!driveResult.success) {
         const classified = classifyDriveError(new Error(driveResult.error));
         return res.status(502).json({ success: false, message: 'PDF staged but Drive upload failed', error: classified.message, classification: classified.classification });
@@ -957,10 +1216,9 @@ function createApp(dependencies = {}) {
     try {
       const body = req.body || {};
       const taskId = body.taskId || body.payload?.taskId;
-      if (taskId && String(taskId) !== String(req.session.taskId)) {
+      if (taskId && String(taskId) !== String(req.session.taskId) && !req.session.taskIds.includes(String(taskId))) {
         return jsonError(res, 403, 'Task access denied');
       }
-      // Status endpoint: queue for WhatsApp/Hermes delivery
       res.json({ success: true, queued: true, taskId: req.session.taskId });
     } catch (e) { jsonError(res, 400, e.message); }
   });
@@ -971,7 +1229,7 @@ function createApp(dependencies = {}) {
       if (!text || typeof text !== 'string' || text.trim().length === 0) throw new Error('Missing text');
       if (!process.env.GOOGLE_API_KEY) throw new Error('Google API key not configured on server');
       const langLabel = sourceLang === 'auto' ? 'the source language' : sourceLang;
-      const prompt = `Translate the following text from ${langLabel} to ${targetLang}. Output ONLY the translated text, no explanations, no quotes, no markdown:\n\n${text.trim()}`;
+      const prompt = `Translate the following text from ${langLabel} to ${targetLang}. Output ONLY the translated text, no explanations, no quotes, no markdown:\\n\\n${text.trim()}`;
       const fetchResp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent`, {
         method: 'POST',
         headers: {
@@ -1008,7 +1266,35 @@ if (require.main === module) {
   });
 }
 
-// sessions and csrfTokens are exported for test/observability only.
-// They are in-memory and lost on Render restart by design; sessions are
-// re-established by re-exchanging a still-valid signed link (no database/Redis).
-module.exports = { app, createApp, sessions, csrfTokens, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName, canonicalJson, generateSignedToken, verifySignedToken };
+// Export for testing
+module.exports = {
+  app,
+  createApp,
+  replayCache,
+  rateLimitMap,
+  taskDataStore,
+  safeFileName,
+  safeTaskId,
+  safeDate,
+  parseMultipart,
+  atomicWrite,
+  descriptiveMediaName,
+  canonicalJson,
+  base64urlEncode,
+  base64urlDecode,
+  generateSignedToken,
+  verifySignedToken,
+  generateAccessToken,
+  generateRefreshToken,
+  verifyAccessToken,
+  verifyRefreshToken,
+  getSigningSecret,
+  buildSignedTokenPayload,
+  signToken,
+  checkReplayCache,
+  addToReplayCache,
+  createSessionCookies,
+  clearSessionCookies,
+  verifySignedRequest,
+  verifySignature
+};

@@ -68,12 +68,17 @@ function generateUuidV4() {
  * Generates a signed JWT-like token for the maintenance form.
  * Same algorithm as hermes_link_generator.js (Node.js): HMAC-SHA256,
  * canonical JSON, base64url without padding.
- * Claims: iss, aud, exp, iat, jti, taskId, techId, propertyId, formData.
- * TTL: 15 minutes (TOKEN_TTL_MS).
+ * Claims: iss, aud, exp, iat, jti, taskId, taskIds, techId, propertyId, formData.
+ * TTL: 24 hours (TOKEN_TTL_MS).
  */
-function generateSignedToken(taskId, techId, propertyId, formData) {
-  if (!taskId || !String(taskId).match(/^\d{7,8}$/)) {
-    throw new Error('Invalid task ID: ' + taskId);
+function generateSignedToken(taskIds, techId, propertyId, formData) {
+  if (!taskIds || !Array.isArray(taskIds) || taskIds.length === 0) {
+    throw new Error('Invalid taskIds: must be non-empty array');
+  }
+  for (const tid of taskIds) {
+    if (!String(tid).match(/^\d{7,8}$/)) {
+      throw new Error('Invalid task ID: ' + tid);
+    }
   }
   if (!techId || typeof techId !== 'string') {
     throw new Error('Invalid techId');
@@ -95,7 +100,8 @@ function generateSignedToken(taskId, techId, propertyId, formData) {
     iss: ISSUER,
     jti: jti,
     propertyId: propertyId,
-    taskId: String(taskId),
+    taskId: String(taskIds[0]),
+    taskIds: taskIds.map(String),
     techId: techId
   });
 
@@ -144,7 +150,7 @@ function postTaskData(taskId, address, importantNotes, accessInfo) {
       method: 'post',
       contentType: 'application/json',
       payload: JSON.stringify(payload),
-      headers: { 'x-api-key': getSigningSecret() },
+      headers: { 'x-api-key': getWebhookApiKey() },
       muteHttpExceptions: true
     };
     const response = UrlFetchApp.fetch(url, options);
@@ -157,6 +163,15 @@ function postTaskData(taskId, address, importantNotes, accessInfo) {
   } catch (e) {
     console.warn('postTaskData failed for task ' + taskId + ': ' + e.toString());
   }
+}
+
+function getWebhookApiKey() {
+  const props = PropertiesService.getScriptProperties();
+  const key = props.getProperty('WEBHOOK_API_KEY');
+  if (!key || key.trim().length === 0) {
+    throw new Error('WEBHOOK_API_KEY not configured in Script Properties');
+  }
+  return key.trim();
 }
 
 /**
@@ -196,7 +211,7 @@ function generateAllLinks() {
       taskTrades: trade ? [trade] : []
     };
 
-    const token = generateSignedToken(taskId, defaultTechId, defaultPropertyId, formData);
+    const token = generateSignedToken([taskId], defaultTechId, defaultPropertyId, formData);
     const link = buildFormLink(token, taskId, propertyName, unit, techName, taskTitle, trade);
     links.push([link]);
   }
@@ -241,7 +256,7 @@ function doGet(e) {
     taskTrades: trade ? [trade] : []
   };
 
-  const token = generateSignedToken(taskId, techId, propertyId, formData);
+  const token = generateSignedToken([taskId], techId, propertyId, formData);
   const link = buildFormLink(token, taskId, propertyName, unit, techName, taskTitle, trade);
 
   return ContentService.createTextOutput(link)

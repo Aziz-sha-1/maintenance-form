@@ -325,7 +325,7 @@ async function translateTextViaAPI(text, targetLang = 'es', sourceLang = 'en') {
     } catch (e) {
       console.warn('Translation: session exchange skipped:', e.message);
     }
-    const resp = await fetch(CONFIG.webhookUrl.replace(/\/+$/, '') + '/api/translate', {
+    const resp = await authenticatedFetch(CONFIG.webhookUrl.replace(/\/+$/, '') + '/api/translate', {
       method: 'POST',
       credentials: 'include',
       headers: {
@@ -461,8 +461,9 @@ function getProtectedRequestOptions(options = {}) {
   return opts;
 }
 
-// Exchange a signed link token for a session cookie, then strip the token
+// Exchange a signed link token for session cookies (access + refresh), then strip the token
 // from the browser URL so it is not logged in history/referrers.
+// Returns true on success, false on failure.
 async function exchangeSignedToken() {
   const params = new URLSearchParams(window.location.search);
   let token = params.get('token');
@@ -480,26 +481,36 @@ async function exchangeSignedToken() {
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
+      if (res.status === 401 && body.error === 'Link expired') {
+        try { localStorage.removeItem('mf_signed_token'); } catch {}
+        const cleanParams = new URLSearchParams(window.location.search);
+        cleanParams.delete('token');
+        window.history.replaceState({}, document.title, window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : ''));
+        showLoadingError('This link has expired. Please request a new one.');
+        return false;
+      }
       throw new Error(body.error || `Session exchange failed HTTP ${res.status}`);
     }
     const data = await res.json();
-    if (data.taskId && Array.isArray(CONFIG.taskIds) && !CONFIG.taskIds.includes(data.taskId)) {
-      CONFIG.taskIds.push(data.taskId);
+    // Update CONFIG with multi-task support from server response
+    if (data.taskIds && Array.isArray(data.taskIds)) {
+      CONFIG.taskIds = data.taskIds;
+    } else if (data.taskId) {
+      CONFIG.taskIds = [data.taskId];
     }
     if (data.formData) {
       if (data.formData.propertyName) CONFIG.propertyName = data.formData.propertyName;
       if (data.formData.unitNumber) CONFIG.unitNumber = data.formData.unitNumber;
       if (data.formData.techName) CONFIG.techName = data.formData.techName;
+      if (data.formData.taskTitles) CONFIG.taskTitles = data.formData.taskTitles;
+      if (data.formData.taskTrades) CONFIG.taskTrades = data.formData.taskTrades;
     }
     // Persist token so subsequent visits (without ?token= URL param) can re-establish session
     try { localStorage.setItem('mf_signed_token', token); } catch {}
-    // Keep token in URL for session persistence & debugging if needed
-    // const cleanParams = new URLSearchParams(window.location.search);
-    // cleanParams.delete('token');
-    // cleanParams.delete('sig');
-    // cleanParams.delete('exp');
-    // const cleanUrl = window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : '');
-    // window.history.replaceState({}, document.title, cleanUrl);
+    // Strip token from URL after successful exchange
+    const cleanParams = new URLSearchParams(window.location.search);
+    cleanParams.delete('token');
+    window.history.replaceState({}, document.title, window.location.pathname + (cleanParams.toString() ? '?' + cleanParams.toString() : ''));
     return true;
   } catch (e) {
     console.error('Signed token exchange failed:', e.message);
@@ -508,16 +519,79 @@ async function exchangeSignedToken() {
   }
 }
 
+// Refresh access token using refresh cookie (called automatically on 401)
+// Returns true if refresh succeeded and request can be retried
+async function refreshAccessToken() {
+  try {
+    const res = await fetch('/api/auth/refresh', {
+      method: 'POST',
+      credentials: 'include'
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return data.success === true;
+  } catch {
+    return false;
+  }
+}
+
+// Fallback for stateless clients (Incognito): re-exchange signed token for new session
+async function reExchangeSignedToken() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    let token = params.get('token');
+    if (!token) {
+      try { token = localStorage.getItem('mf_signed_token'); } catch {}
+    }
+    if (!token) return false;
+    const res = await fetch('/api/auth/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+      credentials: 'include'
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return data.success === true;
+  } catch {
+    return false;
+  }
+}
+
+// Wrapper for authenticated API calls that handles token refresh on 401
+async function authenticatedFetch(url, options = {}) {
+  const opts = {
+    ...options,
+    credentials: 'include',
+    headers: {
+      ...(options.headers || {}),
+      ...(getProtectedRequestOptions().headers || {})
+    }
+  };
+  let res = await fetch(url, opts);
+  if (res.status === 401) {
+    // Try to refresh access token (cookie-based)
+    const refreshed = await refreshAccessToken();
+    if (refreshed) {
+      // Retry the original request with new access token
+      res = await fetch(url, opts);
+    } else {
+      // No refresh cookie (Incognito or expired) - try re-exchanging signed token
+      const reExchanged = await reExchangeSignedToken();
+      if (reExchanged) {
+        res = await fetch(url, opts);
+      }
+    }
+  }
+  return res;
+}
+
 // Fetch task-scoped sensitive data (address, importantNotes, accessInfo) from the
 // authenticated server endpoint. Never from URL params — those are stripped after
 // token exchange. Requires a valid session cookie (set by exchangeSignedToken).
 async function fetchTaskData() {
   try {
-    const res = await fetch('/api/task-data', {
-      method: 'GET',
-      credentials: 'include',
-      headers: getProtectedRequestOptions().headers || {}
-    });
+    const res = await authenticatedFetch('/api/task-data', { method: 'GET' });
     if (!res.ok) {
       if (res.status === 404) {
         console.warn('Task data not found for session task — sensitive fields will be blank');
@@ -871,8 +945,8 @@ async function fetchFormStateRead(requestBody) {
   const csrfToken = readCookie(CSRF_COOKIE_NAME);
   const headers = { 'Content-Type': 'application/json' };
   if (csrfToken) headers['x-csrf-token'] = csrfToken;
-  const body = { ...requestBody, token: signedToken };
-  return await fetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
+  const body = { ...requestBody, taskIds: CONFIG.taskIds };
+  return await authenticatedFetch('/api/form-state/read', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
 }
 
 async function syncSharedStateFromDrive() {
@@ -886,6 +960,10 @@ async function syncSharedStateFromDrive() {
       const exchanged = await exchangeSignedToken();
       if (exchanged) {
         res = await fetchFormStateRead(requestBody);
+      } else {
+        // exchangeSignedToken handles "Link expired" - token cleared, user notified
+        console.log('[Drive Restore] Token exchange failed (likely expired link), skipping restore');
+        return { success: false, reason: 'auth_failed' };
       }
     }
     console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
@@ -894,6 +972,10 @@ async function syncSharedStateFromDrive() {
       if (bodyText.includes('shared state not found')) {
         sharedStateModifiedTime = null;
         return { success: true, found: false };
+      }
+      if (bodyText.includes('Link expired')) {
+        console.log('[Drive Restore] Link expired, skipping restore');
+        return { success: false, reason: 'auth_failed' };
       }
       throw new Error(`Drive restore returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
     }
@@ -1014,8 +1096,8 @@ async function fetchFormStateWrite(requestBody) {
   const csrfToken = readCookie(CSRF_COOKIE_NAME);
   const headers = { 'Content-Type': 'application/json' };
   if (csrfToken) headers['x-csrf-token'] = csrfToken;
-  const body = { ...requestBody, token: signedToken };
-  return await fetch('/api/form-state/write', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
+  const body = { ...requestBody, taskIds: CONFIG.taskIds };
+  return await authenticatedFetch('/api/form-state/write', getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify(body) }));
 }
 
 async function writeSharedStateSnapshot() {
@@ -1310,15 +1392,14 @@ async function ensureDriveFolder() {
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
-    let res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
+    let res = await authenticatedFetch(CONFIG.folderUrl, getProtectedRequestOptions({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         property: CONFIG.propertyName,
         unit: CONFIG.unitNumber,
         date: new Date().toISOString().split('T')[0],
-        taskIds: CONFIG.taskIds,
-        token: signedToken
+        taskIds: CONFIG.taskIds
       }),
       signal: controller.signal
     }));
@@ -1327,15 +1408,14 @@ async function ensureDriveFolder() {
     if (res.status === 401) {
       const exchanged = await exchangeSignedToken();
       if (exchanged) {
-        res = await fetch(CONFIG.folderUrl, getProtectedRequestOptions({
+        res = await authenticatedFetch(CONFIG.folderUrl, getProtectedRequestOptions({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             property: CONFIG.propertyName,
             unit: CONFIG.unitNumber,
             date: new Date().toISOString().split('T')[0],
-            taskIds: CONFIG.taskIds,
-            token: signedToken
+            taskIds: CONFIG.taskIds
           }),
           signal: controller.signal
         }));
@@ -1487,7 +1567,7 @@ async function ensureOriginalMedia(media) {
   } catch (e) {
     console.warn('ensureOriginalMedia: session exchange skipped:', e.message);
   }
-  const response = await fetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-media' }) }));
+  const response = await authenticatedFetch(CONFIG.mediaDownloadUrl, getProtectedRequestOptions({ method: 'POST', headers, body: JSON.stringify({ driveFileId: media.driveFileId, fileName: media.fileName || 'restored-media' }) }));
   if (!response.ok) throw new Error(`Media download returned HTTP ${response.status}`);
   const blob = await response.blob();
   if (!isVideo && !blob.type.startsWith('image/')) throw new Error(`Drive returned non-image content (${blob.type || 'unknown type'})`);
@@ -1780,7 +1860,7 @@ async function deleteUnitPhoto() {
       } catch (e) {
         console.warn('deleteUnitPhoto: session exchange skipped:', e.message);
       }
-      await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
+      await authenticatedFetch(CONFIG.deleteUrl, getProtectedRequestOptions({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ driveFileId: unitPhoto.driveFileId })
@@ -2509,7 +2589,7 @@ async function deleteTaskMedia(taskId, type, tempId) {
       } catch (e) {
         console.warn('deleteTaskMedia: session exchange skipped:', e.message);
       }
-      await fetch(CONFIG.deleteUrl, getProtectedRequestOptions({
+      await authenticatedFetch(CONFIG.deleteUrl, getProtectedRequestOptions({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ driveFileId: media.driveFileId })
@@ -2812,15 +2892,26 @@ async function uploadBatchParallel(batch) {
         // Adaptive timeout: 30s base + 1s per MB, max 10 min
         const totalBytes = group.items.reduce((sum, item) => sum + (item.file?.size || 0), 0);
         const timeoutMs = Math.min(600000, 30000 + totalBytes / (1024 * 1024) * 1000);
+        let res;
+        async function doUpload(signal) {
+          return await fetch(CONFIG.syncUrl, {
+            method: 'POST',
+            credentials: 'include',
+            body: formData,
+            headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
+            signal
+          });
+        }
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), timeoutMs);
-        const res = await fetch(CONFIG.syncUrl, {
-          method: 'POST',
-          credentials: 'include',
-          body: formData,
-          headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
-          signal: controller.signal
-        });
+        res = await doUpload(controller.signal);
+        if (res.status === 401) {
+          // Try refresh
+          const refreshed = await refreshAccessToken();
+          if (refreshed) {
+            res = await doUpload(controller.signal);
+          }
+        }
         clearTimeout(timeout);
         const bodyText = await res.text();
         try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
@@ -2914,7 +3005,7 @@ async function postStatus(body) {
   const csrfToken = readCookie(CSRF_COOKIE_NAME);
   const headers = { 'Content-Type': 'application/json' };
   if (csrfToken) headers['x-csrf-token'] = csrfToken;
-  const response = await fetch(CONFIG.statusUrl, {
+  const response = await authenticatedFetch(CONFIG.statusUrl, {
     method: 'POST',
     credentials: 'include',
     headers,
@@ -3739,11 +3830,11 @@ async function generatePDF() {
     const headers = { 'Content-Type': 'application/json' };
     if (csrfToken) headers['x-csrf-token'] = csrfToken;
 
-    const res = await fetch(CONFIG.webhookUrl, {
+    const res = await authenticatedFetch(CONFIG.webhookUrl, {
       method: 'POST',
       headers,
       credentials: 'include',
-      body: JSON.stringify({ ...body, token: signedToken || '' })
+      body: JSON.stringify({ ...body, taskIds: CONFIG.taskIds })
     });
 
     const data = await res.json().catch(() => ({}));
