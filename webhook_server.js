@@ -1010,11 +1010,14 @@ app.get('/api/test/token', (req, res) => {
       "tripNumber": 1
     };
     
+    const now = nowMs();
     const token = generateSignedToken({
       taskId: task_ids[0],
       techId: "tech_jane_smith",
       propertyId: "grand_palm_apt_204",
-      formData: form_data
+      formData: form_data,
+      exp: now + 24 * 60 * 60 * 1000,
+      iat: now
     });
     
     const params = {
