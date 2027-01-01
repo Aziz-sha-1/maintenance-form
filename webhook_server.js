@@ -595,6 +595,9 @@ function cleanup(files) { for (const f of files || []) { try { fs.unlinkSync(f.f
 function createApp(dependencies = {}) {
   const app = express();
   app.disable('x-powered-by');
+  // Compression middleware to reduce response size (critical for Render free tier limits)
+  const compression = require('compression');
+  app.use(compression());
   // Serve only the public frontend (index.html) and the js asset directory.
   // Do NOT expose the whole project directory: task_data_store.json (gate codes,
   // lockbox info), notes_and_rules.md (secrets), source files, and .bak files
