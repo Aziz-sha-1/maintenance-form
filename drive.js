@@ -329,8 +329,8 @@ async function uploadFileToDrive(filePath, fileName, folderPath) {
       ...(folderId ? { parents: [folderId] } : {}),
     });
 
-    // Build multipart body properly - metadata part should NOT have trailing \r\n
-    const metadataPart = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}`;
+    // Build multipart body properly - each part body must end with \r\n before next boundary
+    const metadataPart = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n`;
     const filePartHeader = `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`;
     const footer = `\r\n--${boundary}--\r\n`;
 
