@@ -610,16 +610,18 @@ function createApp(dependencies = {}) {
   app.use('/js', express.static(path.join(__dirname, 'js')));
 
   // CORS
-  app.use((req, res, next) => {
-    const origin = req.get('origin');
-    if (origin && ALLOWED_ORIGINS.has(origin)) res.set('Access-Control-Allow-Origin', origin);
-    res.set('Vary', 'Origin');
-    res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-    res.set('Access-Control-Allow-Headers', 'Content-Type,X-API-Key,X-CSRF-Token');
-    res.set('Access-Control-Allow-Credentials', 'true');
-    if (req.method === 'OPTIONS') return res.sendStatus(origin && ALLOWED_ORIGINS.has(origin) ? 204 : 403);
-    next();
-  });
+    const allowedOrigins = new Set(ALLOWED_ORIGINS);
+    if (process.env.APP_ORIGIN) allowedOrigins.add(process.env.APP_ORIGIN);
+    app.use((req, res, next) => {
+      const origin = req.get('origin');
+      if (origin && allowedOrigins.has(origin)) res.set('Access-Control-Allow-Origin', origin);
+      res.set('Vary', 'Origin');
+      res.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      res.set('Access-Control-Allow-Headers', 'Content-Type,X-API-Key,X-CSRF-Token');
+      res.set('Access-Control-Allow-Credentials', 'true');
+      if (req.method === 'OPTIONS') return res.sendStatus(origin && allowedOrigins.has(origin) ? 204 : 403);
+      next();
+    });
 
   // JSON body parser with size limit
   app.use((req, res, next) => req.is('multipart/form-data') ? next() : express.json({ limit: MAX_JSON })(req, res, next));
