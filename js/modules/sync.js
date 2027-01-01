@@ -1,5 +1,7 @@
 // sync.js - Maintenance Form module
 // ===== UPLOAD QUEUE =====
+const UPLOAD_CONCURRENCY = 3;
+
 function removeQueuedUpload(tempId) {
   if (!tempId) return;
   uploadQueue = uploadQueue.filter(item => item.metadata?.tempId !== tempId);
@@ -7,14 +9,14 @@ function removeQueuedUpload(tempId) {
 
 async function queueUpload(file, taskId, type, metadata) {
   uploadQueue.push({ file, dataUrl: metadata?.dataUrl, taskId, type, metadata, timestamp: Date.now(), retries: 0 });
-  updateSyncIndicator(IS_OFFLINE ? 'offline' : 'syncing', IS_OFFLINE ? `Saved offline — ${uploadQueue.length} queued` : `Syncing ${uploadQueue.length} ${t('file(s)...')}`);
+  updateSyncIndicator(IS_OFFLINE ? 'offline' : 'syncing', IS_OFFLINE ? `Saved offline \u2014 ${uploadQueue.length} queued` : `Syncing ${uploadQueue.length} ${t('file(s)...')}`);
   if (!isSyncing) flushUploadQueue();
   await saveState();
 }
 
 function buildMediaFileName(taskId, type, sequence, file) {
   const mimeExtensions = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'application/pdf': '.pdf' };
-  const extension = mimeExtensions[file?.type] || ((file?.name || '').match(/\.[a-z0-9]{1,8}$/i) || [''])[0].toLowerCase();
+  const extension = mimeExtensions[file?.type] || ((file?.name || '').match(/\\.[a-z0-9]{1,8}$/i) || [''])[0].toLowerCase();
   const safeType = String(type || 'media').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'media';
   return `${String(taskId).replace(/[^0-9]/g, '')}-${safeType}-${String(sequence).padStart(2, '0')}${extension}`;
 }
@@ -29,7 +31,7 @@ async function flushUploadQueue() {
         break;
       }
       const batch = uploadQueue.splice(0, CONFIG.maxBatchSize);
-      await uploadBatch(batch);
+      await uploadBatchParallel(batch);
       if (!driveFolderPath) break;
     }
   } finally {
@@ -42,10 +44,8 @@ async function flushUploadQueue() {
   }
 }
 
-async function uploadBatch(batch) {
+async function uploadBatchParallel(batch) {
   if (IS_OFFLINE) return;
-  // Group items by each task's Drive folder so files for different tasks
-  // land in their own task folder instead of all in the first task's folder.
   const groups = new Map();
   for (const item of batch) {
     const fp = item.taskId ? (taskFolderPaths.get(String(item.taskId)) || driveFolderPath) : driveFolderPath;
@@ -68,113 +68,114 @@ async function uploadBatch(batch) {
       if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; media.dataUrl = null; media.thumbDataUrl = null; }
       renderTaskMedia(item.taskId, 'work', taskStates[item.taskId].workMedia);
     }
-    // Fetch the Drive original so the synced image displays in the form
-    // instead of showing a blank tile (driveFileId alone yields no src).
     if (imageLike({ type: item.type, fileName: item.metadata?.fileName })) {
       ensureOriginalMedia({ ...item.metadata, tempId: item.metadata.tempId, driveFileId }).catch(() => {});
     }
     return true;
   }
-  for (const [folderPath, group] of groups) {
-    const formData = new FormData();
-    formData.append('folderPath', folderPath);
-    formData.append('tripNumber', tripNumber);
-    const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\D/g, '')))).filter(id => /^\d{7,8}$/.test(id));
-    if (taskIds.length === 0 && CONFIG.taskIds && CONFIG.taskIds.length > 0) {
-      taskIds.push(...CONFIG.taskIds);
-    }
-    formData.append('taskIds', JSON.stringify(taskIds));
-    group.items.forEach((item, i) => {
-      formData.append(`file_${i}`, item.file, buildMediaFileName(item.taskId, item.type, i + 1, item.file));
-      const uploadMetadata = { ...item.metadata };
-      delete uploadMetadata.dataUrl; // Keep the original blob only in the multipart file part.
-      formData.append(`metadata_${i}`, JSON.stringify({ ...uploadMetadata, taskId: item.taskId, type: item.type }));
-    });
-    let data = null;
-    try {
-      // Ensure session is established before uploading (sets mf_session + mf_csrf cookies)
-      // Required because requireSession middleware runs before multipart parsing,
-      // so the token-in-body fallback won't work for multipart requests.
-      try {
-        await exchangeSignedToken();
-      } catch (e) {
-        console.warn('Session exchange skipped for media upload:', e.message);
+  const groupEntries = Array.from(groups.entries());
+  for (let i = 0; i < groupEntries.length; i += UPLOAD_CONCURRENCY) {
+    const chunk = groupEntries.slice(i, i + UPLOAD_CONCURRENCY);
+    await Promise.allSettled(chunk.map(async ([folderPath, group]) => {
+      const formData = new FormData();
+      formData.append('folderPath', folderPath);
+      formData.append('tripNumber', tripNumber);
+      const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\\D/g, '')))).filter(id => /^\\d{7,8}$/.test(id));
+      if (taskIds.length === 0 && CONFIG.taskIds && CONFIG.taskIds.length > 0) {
+        taskIds.push(...CONFIG.taskIds);
       }
-      // Read CSRF cookie AFTER exchangeSignedToken so we send the fresh token
-      const csrfToken = readCookie(CSRF_COOKIE_NAME);
-      const res = await fetch(CONFIG.syncUrl, {
-        method: 'POST',
-        credentials: 'include',
-        body: formData,
-        headers: csrfToken ? { 'x-csrf-token': csrfToken } : {}
+      formData.append('taskIds', JSON.stringify(taskIds));
+      group.items.forEach((item, idx) => {
+        formData.append(`file_${idx}`, item.file, buildMediaFileName(item.taskId, item.type, idx + 1, item.file));
+        const uploadMetadata = { ...item.metadata };
+        delete uploadMetadata.dataUrl;
+        formData.append(`metadata_${idx}`, JSON.stringify({ ...uploadMetadata, taskId: item.taskId, type: item.type }));
       });
-      const bodyText = await res.text();
-      try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
-      if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
-      if (!data || typeof data !== 'object') throw new Error('Upload server returned an invalid response');
-      const results = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
-      const resultsByTempId = new Map(results.filter(r => r.tempId).map(r => [r.tempId, r]));
-      let groupSucceeded = 0;
-      group.items.forEach((item, index) => {
-        const result = resultsByTempId.get(item.metadata?.tempId) || results[index];
-        if (applyResult(item, result)) groupSucceeded++;
-        else {
-          item.retries++;
-          if (item.retries < 3) {
-            group.retryItems = group.retryItems || [];
-            group.retryItems.push(item);
-          } else updateSyncIndicator('failed', `Upload failed after ${item.retries} attempts`);
+      let data = null;
+      try {
+        try {
+          await exchangeSignedToken();
+        } catch (e) {
+          console.warn('Session exchange skipped for media upload:', e.message);
         }
-      });
-      if (results.length !== group.items.length || !data.success) {
-        console.warn('Some media uploads failed', data.error || `${results.length}/${group.items.length} results`);
-      } else if (groupSucceeded === group.items.length) {
-        console.log(`Media sync OK: ${groupSucceeded}/${group.items.length} files uploaded to ${folderPath}`);
-      }
-      // Retry failed items for this group.
-      const retryItems = (group.retryItems || []).filter(item => item.retries < 3);
-      if (retryItems.length) {
-        const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
-        setTimeout(async () => {
-          uploadQueue.push(...retryItems);
-          await saveState();
-          flushUploadQueue();
-        }, delay);
-      } else if (group.failedCount) {
-        updateSyncIndicator('failed', 'Upload failed after retries');
-      }
-    } catch (e) {
-      addDiagnostic('Media Upload (sync-media)', e, { request: { folderPath, itemCount: group.items.length, taskIds: group.items.map(i => i.taskId) }, response: data });
-      console.error('Upload failed:', e);
-      let failedBatch = group.items;
-      try {
-        if (data && typeof data === 'object') {
-          const errResults = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
-          const errByTempId = new Map(errResults.filter(r => r.tempId).map(r => [r.tempId, r]));
-          failedBatch = [];
-          group.items.forEach(item => {
-            const result = errByTempId.get(item.metadata?.tempId) || errResults[group.items.indexOf(item)];
-            if (!applyResult(item, result)) { item.retries++; failedBatch.push(item); }
-          });
-        } else {
+        const csrfToken = readCookie(CSRF_COOKIE_NAME);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 120000); // 2 min per batch
+        const res = await fetch(CONFIG.syncUrl, {
+          method: 'POST',
+          credentials: 'include',
+          body: formData,
+          headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
+          signal: controller.signal
+        });
+        clearTimeout(timeout);
+        const bodyText = await res.text();
+        try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
+        if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
+        if (!data || typeof data !== 'object') throw new Error('Upload server returned an invalid response');
+        const results = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
+        const resultsByTempId = new Map(results.filter(r => r.tempId).map(r => [r.tempId, r]));
+        let groupSucceeded = 0;
+        group.items.forEach((item, index) => {
+          const result = resultsByTempId.get(item.metadata?.tempId) || results[index];
+          if (applyResult(item, result)) groupSucceeded++;
+          else {
+            item.retries++;
+            if (item.retries < 3) {
+              group.retryItems = group.retryItems || [];
+              group.retryItems.push(item);
+            } else updateSyncIndicator('failed', `Upload failed after ${item.retries} attempts`);
+          }
+        });
+        if (results.length !== group.items.length || !data.success) {
+          console.warn('Some media uploads failed', data.error || `${results.length}/${group.items.length} results`);
+        } else if (groupSucceeded === group.items.length) {
+          console.log(`Media sync OK: ${groupSucceeded}/${group.items.length} files uploaded to ${folderPath}`);
+        }
+        const retryItems = (group.retryItems || []).filter(item => item.retries < 3);
+        if (retryItems.length) {
+          const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
+          setTimeout(async () => {
+            uploadQueue.push(...retryItems);
+            await saveState();
+            flushUploadQueue();
+          }, delay);
+        } else if (group.failedCount) {
+          updateSyncIndicator('failed', 'Upload failed after retries');
+        }
+      } catch (e) {
+        addDiagnostic('Media Upload (sync-media)', e, { request: { folderPath, itemCount: group.items.length, taskIds: group.items.map(i => i.taskId) }, response: data });
+        console.error('Upload failed:', e);
+        let failedBatch = group.items;
+        try {
+          if (data && typeof data === 'object') {
+            const errResults = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
+            const errByTempId = new Map(errResults.filter(r => r.tempId).map(r => [r.tempId, r]));
+            failedBatch = [];
+            group.items.forEach(item => {
+              const result = errByTempId.get(item.metadata?.tempId) || errResults[group.items.indexOf(item)];
+              if (!applyResult(item, result)) { item.retries++; failedBatch.push(item); }
+            });
+          } else {
+            group.items.forEach(item => { item.retries++; failedBatch.push(item); });
+          }
+        } catch (parseErr) {
+          console.warn('Could not parse partial upload results:', parseErr);
           group.items.forEach(item => { item.retries++; failedBatch.push(item); });
         }
-      } catch (parseErr) {
-        console.warn('Could not parse partial upload results:', parseErr);
-        group.items.forEach(item => { item.retries++; failedBatch.push(item); });
+        const retryItems = failedBatch.filter(item => item.retries < 3);
+        if (retryItems.length) {
+          const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
+          setTimeout(async () => {
+            uploadQueue.push(...retryItems);
+            await saveState();
+            flushUploadQueue();
+          }, delay);
+        } else if (failedBatch.length) {
+          updateSyncIndicator('failed', 'Upload failed after retries');
+        }
       }
-      const retryItems = failedBatch.filter(item => item.retries < 3);
-      if (retryItems.length) {
-        const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
-        setTimeout(async () => {
-          uploadQueue.push(...retryItems);
-          await saveState();
-          flushUploadQueue();
-        }, delay);
-      } else if (failedBatch.length) {
-        updateSyncIndicator('failed', 'Upload failed after retries');
-      }
-    }
+    }));
   }
   await saveState();
 }

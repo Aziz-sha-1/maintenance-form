@@ -52,11 +52,63 @@ function formatDate(ts) {
   return d.toLocaleString('en-US', options);
 }
 
+// ===== DRIVE FOLDER CACHE =====
+const FOLDER_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+const folderCache = new Map(); // path -> { id, ts }
+
+function getFolderCacheKey(path) {
+  return `drive:folder:${path}`;
+}
+
+async function getCachedFolderId(path) {
+  const key = getFolderCacheKey(path);
+  // Check memory cache first
+  const mem = folderCache.get(path);
+  if (mem && Date.now() - mem.ts < FOLDER_CACHE_TTL) {
+    return mem.id;
+  }
+  // Check IndexedDB
+  if (db) {
+    try {
+      const cached = await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      if (cached && Date.now() - cached.ts < FOLDER_CACHE_TTL) {
+        folderCache.set(path, { id: cached.id, ts: cached.ts });
+        return cached.id;
+      }
+    } catch (e) {
+      console.warn('Folder cache read failed:', e);
+    }
+  }
+  return null;
+}
+
+async function setCachedFolderId(path, folderId) {
+  const ts = Date.now();
+  folderCache.set(path, { id: folderId, ts });
+  if (db) {
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const req = tx.objectStore(STORE_NAME).put({ id: folderId, ts }, getFolderCacheKey(path));
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+      });
+    } catch (e) {
+      console.warn('Folder cache write failed:', e);
+    }
+  }
+}
+
 // ===== DRIVE FOLDER =====
 async function ensureDriveFolder() {
   console.log('[Drive Folder] ensureDriveFolder called, IS_OFFLINE:', IS_OFFLINE, 'taskIds:', CONFIG.taskIds);
   if (IS_OFFLINE) { console.warn('[Drive Folder] Aborted: IS_OFFLINE is true'); return false; }
-  if (!CONFIG.taskIds.length || CONFIG.taskIds.some(id => !/^\d{7,8}$/.test(id))) {
+  if (!CONFIG.taskIds.length || CONFIG.taskIds.some(id => !/^\\d{7,8}$/.test(id))) {
     console.warn('[Drive Folder] Aborted: invalid or missing taskIds', CONFIG.taskIds);
     driveFolderPath = 'Grand Palm Apartments/Unit 204/2026-12-31/12888888-Trip1';
     tripNumber = 1;

@@ -882,7 +882,7 @@ async function syncSharedStateFromDrive() {
     const requestBody = { folderPath: driveFolderPath, taskIds: CONFIG.taskIds };
     let res = await fetchFormStateRead(requestBody);
     if (res.status === 401) {
-      console.log('[Drive Restore] Got 401 — re-exchanging token and retrying');
+      console.log('[Drive Restore] Got 401 \u2014 re-exchanging token and retrying');
       const exchanged = await exchangeSignedToken();
       if (exchanged) {
         res = await fetchFormStateRead(requestBody);
@@ -891,7 +891,6 @@ async function syncSharedStateFromDrive() {
     console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
     if (!res.ok) {
       const bodyText = await res.text().catch(() => '');
-      // Treat "shared state not found" as a new form — not a blocking error
       if (bodyText.includes('shared state not found')) {
         sharedStateModifiedTime = null;
         return { success: true, found: false };
@@ -899,7 +898,7 @@ async function syncSharedStateFromDrive() {
       throw new Error(`Drive restore returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
     }
     const result = await res.json();
-    console.log('[Drive Restore] /form-state/read result:', JSON.stringify({ found: result.found, hasState: !!result.state, modifiedTime: result.modifiedTime }));
+    console.log('[Drive Restore] /form-state/read result:', JSON.stringify({ found: result.found, hasState: !!result.state, modifiedTime: result.modifiedTime, etag: result.etag }));
     if (!result.state) {
       sharedStateModifiedTime = null;
       return { success: true, found: false };
@@ -908,12 +907,19 @@ async function syncSharedStateFromDrive() {
     const remoteTime = Date.parse(remote.savedAt || 0);
     const localTime = sharedStateSavedAt;
     sharedStateModifiedTime = result.modifiedTime || null;
+    
+    // Smart sync: compute local state hash and compare with Drive ETag
+    const localHash = await computeLocalStateHash();
+    if (result.etag && localHash === result.etag) {
+      console.log('[Drive Restore] Local state hash matches Drive ETag \u2014 skipping restore');
+      return { success: true, found: true, newer: false, skipped: true, hashMatch: true };
+    }
+    
     if (!Number.isFinite(remoteTime) || remoteTime <= localTime) {
-      console.log('[Drive Restore] Remote not newer than local — keeping local state');
+      console.log('[Drive Restore] Remote not newer than local \u2014 keeping local state');
       return { success: true, found: true, newer: false, localIsNewer: Number.isFinite(remoteTime) && localTime > remoteTime };
     }
     if (remote.unitPhoto) unitPhoto = unitPhoto ? Object.assign(unitPhoto, remote.unitPhoto) : { ...remote.unitPhoto, dataUrl: null };
-    // Restore trip access log from Drive
     if (remote.tripAccess) {
       tripAccess = remote.tripAccess.map(t => ({ ...t }));
       if (tripAccess.length) {
@@ -942,14 +948,46 @@ async function syncSharedStateFromDrive() {
   }
 }
 
+async function computeLocalStateHash() {
+  const state = {
+    savedAt: new Date(sharedStateSavedAt).toISOString(),
+    tripAccess: (typeof tripAccess !== 'undefined' ? tripAccess : []).map(t => ({ ...t })),
+    tenantAccess: (typeof tenantAccess !== 'undefined' ? tenantAccess : null),
+    accessTime: (typeof accessTime !== 'undefined' ? accessTime : null),
+    taskStates: {},
+    unitNumber: CONFIG.unitNumber,
+    driveFolderPath,
+    tripNumber,
+    folderCreatedAt,
+    taskFolderPaths: Object.fromEntries(taskFolderPaths),
+    taskTripNumbers: Object.fromEntries(taskTripNumbers),
+    globalSupplyRuns: window.globalSupplyRuns
+  };
+  if (unitPhoto) state.unitPhoto = { tempId: unitPhoto.tempId, fileName: unitPhoto.file?.name || unitPhoto.fileName, type: unitPhoto.file?.type || unitPhoto.type, driveFileId: unitPhoto.driveFileId, driveUrl: unitPhoto.driveUrl, syncStatus: unitPhoto.syncStatus };
+  tasks.forEach(t => { const ts = taskStates[t.id]; state.taskStates[t.id] = { issueDesc: ts.issueDesc, technicianActions: ts.technicianActions, issueMedia: ts.issueMedia.map(m => ({ tempId: m.tempId, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name, isBriefing: m.isBriefing })), workMedia: ts.workMedia.map(m => ({ tempId: m.tempId, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name })), materials: ts.materials, notes: ts.notes, status: ts.status, timer: { elapsed: (ts.timer && ts.timer.elapsed) || 0 }, supplyRuns: ts.supplyRuns }; });
+  const str = JSON.stringify(state);
+  // Simple hash - 32-bit FNV-1a
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
 async function hydrateSharedState() {
   if (IS_OFFLINE) { sharedStateReady = true; return true; }
-  updateSyncIndicator('syncing', 'Restoring from Drive…');
+  updateSyncIndicator('syncing', 'Restoring from Drive\u2026');
   const result = await syncSharedStateFromDrive();
   if (!result.success) {
     sharedStateReady = false;
-    updateSyncIndicator('failed', 'Drive restore failed — local copy kept');
+    updateSyncIndicator('failed', 'Drive restore failed \u2014 local copy kept');
     return false;
+  }
+  if (result.skipped) {
+    sharedStateReady = true;
+    updateSyncIndicator('synced', 'Up to date (local cache)');
+    return true;
   }
   await hydrateRestoredMedia();
   sharedStateReady = true;
@@ -1206,11 +1244,63 @@ function formatDate(ts) {
   return d.toLocaleString('en-US', options);
 }
 
+// ===== DRIVE FOLDER CACHE =====
+const FOLDER_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+const folderCache = new Map(); // path -> { id, ts }
+
+function getFolderCacheKey(path) {
+  return `drive:folder:${path}`;
+}
+
+async function getCachedFolderId(path) {
+  const key = getFolderCacheKey(path);
+  // Check memory cache first
+  const mem = folderCache.get(path);
+  if (mem && Date.now() - mem.ts < FOLDER_CACHE_TTL) {
+    return mem.id;
+  }
+  // Check IndexedDB
+  if (db) {
+    try {
+      const cached = await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      if (cached && Date.now() - cached.ts < FOLDER_CACHE_TTL) {
+        folderCache.set(path, { id: cached.id, ts: cached.ts });
+        return cached.id;
+      }
+    } catch (e) {
+      console.warn('Folder cache read failed:', e);
+    }
+  }
+  return null;
+}
+
+async function setCachedFolderId(path, folderId) {
+  const ts = Date.now();
+  folderCache.set(path, { id: folderId, ts });
+  if (db) {
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const req = tx.objectStore(STORE_NAME).put({ id: folderId, ts }, getFolderCacheKey(path));
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+      });
+    } catch (e) {
+      console.warn('Folder cache write failed:', e);
+    }
+  }
+}
+
 // ===== DRIVE FOLDER =====
 async function ensureDriveFolder() {
   console.log('[Drive Folder] ensureDriveFolder called, IS_OFFLINE:', IS_OFFLINE, 'taskIds:', CONFIG.taskIds);
   if (IS_OFFLINE) { console.warn('[Drive Folder] Aborted: IS_OFFLINE is true'); return false; }
-  if (!CONFIG.taskIds.length || CONFIG.taskIds.some(id => !/^\d{7,8}$/.test(id))) {
+  if (!CONFIG.taskIds.length || CONFIG.taskIds.some(id => !/^\\d{7,8}$/.test(id))) {
     console.warn('[Drive Folder] Aborted: invalid or missing taskIds', CONFIG.taskIds);
     driveFolderPath = 'Grand Palm Apartments/Unit 204/2026-12-31/12888888-Trip1';
     tripNumber = 1;
@@ -2620,6 +2710,8 @@ function checkSubmitReady() {
 
 // sync.js - Maintenance Form module
 // ===== UPLOAD QUEUE =====
+const UPLOAD_CONCURRENCY = 3;
+
 function removeQueuedUpload(tempId) {
   if (!tempId) return;
   uploadQueue = uploadQueue.filter(item => item.metadata?.tempId !== tempId);
@@ -2627,14 +2719,14 @@ function removeQueuedUpload(tempId) {
 
 async function queueUpload(file, taskId, type, metadata) {
   uploadQueue.push({ file, dataUrl: metadata?.dataUrl, taskId, type, metadata, timestamp: Date.now(), retries: 0 });
-  updateSyncIndicator(IS_OFFLINE ? 'offline' : 'syncing', IS_OFFLINE ? `Saved offline — ${uploadQueue.length} queued` : `Syncing ${uploadQueue.length} ${t('file(s)...')}`);
+  updateSyncIndicator(IS_OFFLINE ? 'offline' : 'syncing', IS_OFFLINE ? `Saved offline \u2014 ${uploadQueue.length} queued` : `Syncing ${uploadQueue.length} ${t('file(s)...')}`);
   if (!isSyncing) flushUploadQueue();
   await saveState();
 }
 
 function buildMediaFileName(taskId, type, sequence, file) {
   const mimeExtensions = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'video/mp4': '.mp4', 'video/quicktime': '.mov', 'application/pdf': '.pdf' };
-  const extension = mimeExtensions[file?.type] || ((file?.name || '').match(/\.[a-z0-9]{1,8}$/i) || [''])[0].toLowerCase();
+  const extension = mimeExtensions[file?.type] || ((file?.name || '').match(/\\.[a-z0-9]{1,8}$/i) || [''])[0].toLowerCase();
   const safeType = String(type || 'media').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'media';
   return `${String(taskId).replace(/[^0-9]/g, '')}-${safeType}-${String(sequence).padStart(2, '0')}${extension}`;
 }
@@ -2649,7 +2741,7 @@ async function flushUploadQueue() {
         break;
       }
       const batch = uploadQueue.splice(0, CONFIG.maxBatchSize);
-      await uploadBatch(batch);
+      await uploadBatchParallel(batch);
       if (!driveFolderPath) break;
     }
   } finally {
@@ -2662,10 +2754,8 @@ async function flushUploadQueue() {
   }
 }
 
-async function uploadBatch(batch) {
+async function uploadBatchParallel(batch) {
   if (IS_OFFLINE) return;
-  // Group items by each task's Drive folder so files for different tasks
-  // land in their own task folder instead of all in the first task's folder.
   const groups = new Map();
   for (const item of batch) {
     const fp = item.taskId ? (taskFolderPaths.get(String(item.taskId)) || driveFolderPath) : driveFolderPath;
@@ -2688,113 +2778,114 @@ async function uploadBatch(batch) {
       if (media) { media.driveFileId = driveFileId; media.driveUrl = driveUrl; media.syncStatus = 'synced'; media.dataUrl = null; media.thumbDataUrl = null; }
       renderTaskMedia(item.taskId, 'work', taskStates[item.taskId].workMedia);
     }
-    // Fetch the Drive original so the synced image displays in the form
-    // instead of showing a blank tile (driveFileId alone yields no src).
     if (imageLike({ type: item.type, fileName: item.metadata?.fileName })) {
       ensureOriginalMedia({ ...item.metadata, tempId: item.metadata.tempId, driveFileId }).catch(() => {});
     }
     return true;
   }
-  for (const [folderPath, group] of groups) {
-    const formData = new FormData();
-    formData.append('folderPath', folderPath);
-    formData.append('tripNumber', tripNumber);
-    const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\D/g, '')))).filter(id => /^\d{7,8}$/.test(id));
-    if (taskIds.length === 0 && CONFIG.taskIds && CONFIG.taskIds.length > 0) {
-      taskIds.push(...CONFIG.taskIds);
-    }
-    formData.append('taskIds', JSON.stringify(taskIds));
-    group.items.forEach((item, i) => {
-      formData.append(`file_${i}`, item.file, buildMediaFileName(item.taskId, item.type, i + 1, item.file));
-      const uploadMetadata = { ...item.metadata };
-      delete uploadMetadata.dataUrl; // Keep the original blob only in the multipart file part.
-      formData.append(`metadata_${i}`, JSON.stringify({ ...uploadMetadata, taskId: item.taskId, type: item.type }));
-    });
-    let data = null;
-    try {
-      // Ensure session is established before uploading (sets mf_session + mf_csrf cookies)
-      // Required because requireSession middleware runs before multipart parsing,
-      // so the token-in-body fallback won't work for multipart requests.
-      try {
-        await exchangeSignedToken();
-      } catch (e) {
-        console.warn('Session exchange skipped for media upload:', e.message);
+  const groupEntries = Array.from(groups.entries());
+  for (let i = 0; i < groupEntries.length; i += UPLOAD_CONCURRENCY) {
+    const chunk = groupEntries.slice(i, i + UPLOAD_CONCURRENCY);
+    await Promise.allSettled(chunk.map(async ([folderPath, group]) => {
+      const formData = new FormData();
+      formData.append('folderPath', folderPath);
+      formData.append('tripNumber', tripNumber);
+      const taskIds = Array.from(new Set(group.items.map(i => String(i.taskId || '').replace(/\\D/g, '')))).filter(id => /^\\d{7,8}$/.test(id));
+      if (taskIds.length === 0 && CONFIG.taskIds && CONFIG.taskIds.length > 0) {
+        taskIds.push(...CONFIG.taskIds);
       }
-      // Read CSRF cookie AFTER exchangeSignedToken so we send the fresh token
-      const csrfToken = readCookie(CSRF_COOKIE_NAME);
-      const res = await fetch(CONFIG.syncUrl, {
-        method: 'POST',
-        credentials: 'include',
-        body: formData,
-        headers: csrfToken ? { 'x-csrf-token': csrfToken } : {}
+      formData.append('taskIds', JSON.stringify(taskIds));
+      group.items.forEach((item, idx) => {
+        formData.append(`file_${idx}`, item.file, buildMediaFileName(item.taskId, item.type, idx + 1, item.file));
+        const uploadMetadata = { ...item.metadata };
+        delete uploadMetadata.dataUrl;
+        formData.append(`metadata_${idx}`, JSON.stringify({ ...uploadMetadata, taskId: item.taskId, type: item.type }));
       });
-      const bodyText = await res.text();
-      try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
-      if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
-      if (!data || typeof data !== 'object') throw new Error('Upload server returned an invalid response');
-      const results = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
-      const resultsByTempId = new Map(results.filter(r => r.tempId).map(r => [r.tempId, r]));
-      let groupSucceeded = 0;
-      group.items.forEach((item, index) => {
-        const result = resultsByTempId.get(item.metadata?.tempId) || results[index];
-        if (applyResult(item, result)) groupSucceeded++;
-        else {
-          item.retries++;
-          if (item.retries < 3) {
-            group.retryItems = group.retryItems || [];
-            group.retryItems.push(item);
-          } else updateSyncIndicator('failed', `Upload failed after ${item.retries} attempts`);
+      let data = null;
+      try {
+        try {
+          await exchangeSignedToken();
+        } catch (e) {
+          console.warn('Session exchange skipped for media upload:', e.message);
         }
-      });
-      if (results.length !== group.items.length || !data.success) {
-        console.warn('Some media uploads failed', data.error || `${results.length}/${group.items.length} results`);
-      } else if (groupSucceeded === group.items.length) {
-        console.log(`Media sync OK: ${groupSucceeded}/${group.items.length} files uploaded to ${folderPath}`);
-      }
-      // Retry failed items for this group.
-      const retryItems = (group.retryItems || []).filter(item => item.retries < 3);
-      if (retryItems.length) {
-        const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
-        setTimeout(async () => {
-          uploadQueue.push(...retryItems);
-          await saveState();
-          flushUploadQueue();
-        }, delay);
-      } else if (group.failedCount) {
-        updateSyncIndicator('failed', 'Upload failed after retries');
-      }
-    } catch (e) {
-      addDiagnostic('Media Upload (sync-media)', e, { request: { folderPath, itemCount: group.items.length, taskIds: group.items.map(i => i.taskId) }, response: data });
-      console.error('Upload failed:', e);
-      let failedBatch = group.items;
-      try {
-        if (data && typeof data === 'object') {
-          const errResults = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
-          const errByTempId = new Map(errResults.filter(r => r.tempId).map(r => [r.tempId, r]));
-          failedBatch = [];
-          group.items.forEach(item => {
-            const result = errByTempId.get(item.metadata?.tempId) || errResults[group.items.indexOf(item)];
-            if (!applyResult(item, result)) { item.retries++; failedBatch.push(item); }
-          });
-        } else {
+        const csrfToken = readCookie(CSRF_COOKIE_NAME);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 120000); // 2 min per batch
+        const res = await fetch(CONFIG.syncUrl, {
+          method: 'POST',
+          credentials: 'include',
+          body: formData,
+          headers: csrfToken ? { 'x-csrf-token': csrfToken } : {},
+          signal: controller.signal
+        });
+        clearTimeout(timeout);
+        const bodyText = await res.text();
+        try { data = JSON.parse(bodyText); } catch { data = { success: false, error: 'non-JSON response', _raw: bodyText.slice(0, 200) }; }
+        if (!res.ok) throw new Error(`Upload server returned HTTP ${res.status}: ${data.error || bodyText.slice(0, 100)}`);
+        if (!data || typeof data !== 'object') throw new Error('Upload server returned an invalid response');
+        const results = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
+        const resultsByTempId = new Map(results.filter(r => r.tempId).map(r => [r.tempId, r]));
+        let groupSucceeded = 0;
+        group.items.forEach((item, index) => {
+          const result = resultsByTempId.get(item.metadata?.tempId) || results[index];
+          if (applyResult(item, result)) groupSucceeded++;
+          else {
+            item.retries++;
+            if (item.retries < 3) {
+              group.retryItems = group.retryItems || [];
+              group.retryItems.push(item);
+            } else updateSyncIndicator('failed', `Upload failed after ${item.retries} attempts`);
+          }
+        });
+        if (results.length !== group.items.length || !data.success) {
+          console.warn('Some media uploads failed', data.error || `${results.length}/${group.items.length} results`);
+        } else if (groupSucceeded === group.items.length) {
+          console.log(`Media sync OK: ${groupSucceeded}/${group.items.length} files uploaded to ${folderPath}`);
+        }
+        const retryItems = (group.retryItems || []).filter(item => item.retries < 3);
+        if (retryItems.length) {
+          const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
+          setTimeout(async () => {
+            uploadQueue.push(...retryItems);
+            await saveState();
+            flushUploadQueue();
+          }, delay);
+        } else if (group.failedCount) {
+          updateSyncIndicator('failed', 'Upload failed after retries');
+        }
+      } catch (e) {
+        addDiagnostic('Media Upload (sync-media)', e, { request: { folderPath, itemCount: group.items.length, taskIds: group.items.map(i => i.taskId) }, response: data });
+        console.error('Upload failed:', e);
+        let failedBatch = group.items;
+        try {
+          if (data && typeof data === 'object') {
+            const errResults = Array.isArray(data.files) ? data.files : (Array.isArray(data.results) ? data.results : []);
+            const errByTempId = new Map(errResults.filter(r => r.tempId).map(r => [r.tempId, r]));
+            failedBatch = [];
+            group.items.forEach(item => {
+              const result = errByTempId.get(item.metadata?.tempId) || errResults[group.items.indexOf(item)];
+              if (!applyResult(item, result)) { item.retries++; failedBatch.push(item); }
+            });
+          } else {
+            group.items.forEach(item => { item.retries++; failedBatch.push(item); });
+          }
+        } catch (parseErr) {
+          console.warn('Could not parse partial upload results:', parseErr);
           group.items.forEach(item => { item.retries++; failedBatch.push(item); });
         }
-      } catch (parseErr) {
-        console.warn('Could not parse partial upload results:', parseErr);
-        group.items.forEach(item => { item.retries++; failedBatch.push(item); });
+        const retryItems = failedBatch.filter(item => item.retries < 3);
+        if (retryItems.length) {
+          const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
+          setTimeout(async () => {
+            uploadQueue.push(...retryItems);
+            await saveState();
+            flushUploadQueue();
+          }, delay);
+        } else if (failedBatch.length) {
+          updateSyncIndicator('failed', 'Upload failed after retries');
+        }
       }
-      const retryItems = failedBatch.filter(item => item.retries < 3);
-      if (retryItems.length) {
-        const delay = Math.min(30000, 2000 * (2 ** Math.max(...retryItems.map(item => item.retries - 1))));
-        setTimeout(async () => {
-          uploadQueue.push(...retryItems);
-          await saveState();
-          flushUploadQueue();
-        }, delay);
-      } else if (failedBatch.length) {
-        updateSyncIndicator('failed', 'Upload failed after retries');
-      }
-    }
+    }));
   }
   await saveState();
 }

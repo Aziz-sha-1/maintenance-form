@@ -234,7 +234,7 @@ async function syncSharedStateFromDrive() {
     const requestBody = { folderPath: driveFolderPath, taskIds: CONFIG.taskIds };
     let res = await fetchFormStateRead(requestBody);
     if (res.status === 401) {
-      console.log('[Drive Restore] Got 401 — re-exchanging token and retrying');
+      console.log('[Drive Restore] Got 401 \u2014 re-exchanging token and retrying');
       const exchanged = await exchangeSignedToken();
       if (exchanged) {
         res = await fetchFormStateRead(requestBody);
@@ -243,7 +243,6 @@ async function syncSharedStateFromDrive() {
     console.log('[Drive Restore] /form-state/read response status:', res.status, 'ok:', res.ok);
     if (!res.ok) {
       const bodyText = await res.text().catch(() => '');
-      // Treat "shared state not found" as a new form — not a blocking error
       if (bodyText.includes('shared state not found')) {
         sharedStateModifiedTime = null;
         return { success: true, found: false };
@@ -251,7 +250,7 @@ async function syncSharedStateFromDrive() {
       throw new Error(`Drive restore returned HTTP ${res.status}: ${bodyText.slice(0, 200)}`);
     }
     const result = await res.json();
-    console.log('[Drive Restore] /form-state/read result:', JSON.stringify({ found: result.found, hasState: !!result.state, modifiedTime: result.modifiedTime }));
+    console.log('[Drive Restore] /form-state/read result:', JSON.stringify({ found: result.found, hasState: !!result.state, modifiedTime: result.modifiedTime, etag: result.etag }));
     if (!result.state) {
       sharedStateModifiedTime = null;
       return { success: true, found: false };
@@ -260,12 +259,19 @@ async function syncSharedStateFromDrive() {
     const remoteTime = Date.parse(remote.savedAt || 0);
     const localTime = sharedStateSavedAt;
     sharedStateModifiedTime = result.modifiedTime || null;
+    
+    // Smart sync: compute local state hash and compare with Drive ETag
+    const localHash = await computeLocalStateHash();
+    if (result.etag && localHash === result.etag) {
+      console.log('[Drive Restore] Local state hash matches Drive ETag \u2014 skipping restore');
+      return { success: true, found: true, newer: false, skipped: true, hashMatch: true };
+    }
+    
     if (!Number.isFinite(remoteTime) || remoteTime <= localTime) {
-      console.log('[Drive Restore] Remote not newer than local — keeping local state');
+      console.log('[Drive Restore] Remote not newer than local \u2014 keeping local state');
       return { success: true, found: true, newer: false, localIsNewer: Number.isFinite(remoteTime) && localTime > remoteTime };
     }
     if (remote.unitPhoto) unitPhoto = unitPhoto ? Object.assign(unitPhoto, remote.unitPhoto) : { ...remote.unitPhoto, dataUrl: null };
-    // Restore trip access log from Drive
     if (remote.tripAccess) {
       tripAccess = remote.tripAccess.map(t => ({ ...t }));
       if (tripAccess.length) {
@@ -294,14 +300,46 @@ async function syncSharedStateFromDrive() {
   }
 }
 
+async function computeLocalStateHash() {
+  const state = {
+    savedAt: new Date(sharedStateSavedAt).toISOString(),
+    tripAccess: (typeof tripAccess !== 'undefined' ? tripAccess : []).map(t => ({ ...t })),
+    tenantAccess: (typeof tenantAccess !== 'undefined' ? tenantAccess : null),
+    accessTime: (typeof accessTime !== 'undefined' ? accessTime : null),
+    taskStates: {},
+    unitNumber: CONFIG.unitNumber,
+    driveFolderPath,
+    tripNumber,
+    folderCreatedAt,
+    taskFolderPaths: Object.fromEntries(taskFolderPaths),
+    taskTripNumbers: Object.fromEntries(taskTripNumbers),
+    globalSupplyRuns: window.globalSupplyRuns
+  };
+  if (unitPhoto) state.unitPhoto = { tempId: unitPhoto.tempId, fileName: unitPhoto.file?.name || unitPhoto.fileName, type: unitPhoto.file?.type || unitPhoto.type, driveFileId: unitPhoto.driveFileId, driveUrl: unitPhoto.driveUrl, syncStatus: unitPhoto.syncStatus };
+  tasks.forEach(t => { const ts = taskStates[t.id]; state.taskStates[t.id] = { issueDesc: ts.issueDesc, technicianActions: ts.technicianActions, issueMedia: ts.issueMedia.map(m => ({ tempId: m.tempId, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name, isBriefing: m.isBriefing })), workMedia: ts.workMedia.map(m => ({ tempId: m.tempId, driveFileId: m.driveFileId, driveUrl: m.driveUrl, syncStatus: m.syncStatus, type: m.type || m.file?.type, fileName: m.fileName || m.file?.name })), materials: ts.materials, notes: ts.notes, status: ts.status, timer: { elapsed: (ts.timer && ts.timer.elapsed) || 0 }, supplyRuns: ts.supplyRuns }; });
+  const str = JSON.stringify(state);
+  // Simple hash - 32-bit FNV-1a
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
 async function hydrateSharedState() {
   if (IS_OFFLINE) { sharedStateReady = true; return true; }
-  updateSyncIndicator('syncing', 'Restoring from Drive…');
+  updateSyncIndicator('syncing', 'Restoring from Drive\u2026');
   const result = await syncSharedStateFromDrive();
   if (!result.success) {
     sharedStateReady = false;
-    updateSyncIndicator('failed', 'Drive restore failed — local copy kept');
+    updateSyncIndicator('failed', 'Drive restore failed \u2014 local copy kept');
     return false;
+  }
+  if (result.skipped) {
+    sharedStateReady = true;
+    updateSyncIndicator('synced', 'Up to date (local cache)');
+    return true;
   }
   await hydrateRestoredMedia();
   sharedStateReady = true;
