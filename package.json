@@ -1,6 +1,6 @@
 {
   "name": "maintenance-form",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Technician maintenance reporting form with Google Drive sync",
   "main": "webhook_server.js",
   "scripts": {
