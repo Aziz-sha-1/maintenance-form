@@ -2360,10 +2360,11 @@
         tripAccess[idx].waitStart = now.toISOString();
       }
       tripAccess[idx].entryTime = now.toISOString();
-      tripAccess[idx].tenantStatus = null; // Will be set via dropdown
+      tripAccess[idx].tenantStatus = 'answered'; // Default to answered when access gained
       activeWaitTripIndex = null;
       if (accessWaitTimer) { clearInterval(accessWaitTimer); accessWaitTimer = null; }
       renderAccessLog();
+      checkSubmitReady();
       scheduleSaveState();
       sendStatus('access_gained', { address: CONFIG.address, unit: CONFIG.unitNumber, tripNumber: tripAccess[idx].tripNumber, waitMinutes: tripAccess[idx].waitMinutes });
       // Enable task timers now that access is gained
