@@ -999,3 +999,4 @@ if (require.main === module) {
 // They are in-memory and lost on Render restart by design; sessions are
 // re-established by re-exchanging a still-valid signed link (no database/Redis).
 module.exports = { app, createApp, sessions, csrfTokens, safeFileName, safeTaskId, safeDate, parseMultipart, atomicWrite, descriptiveMediaName, canonicalJson, generateSignedToken, verifySignedToken };
+# force rebuild
