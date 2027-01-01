@@ -1,3 +1,4 @@
+// config.js - Maintenance Form module
 
 // ===== CONFIG & STATE =====
 // v20270101-2245 - force fresh deploy with size check
@@ -645,6 +646,7 @@ function applyTestBriefings() {
   });
 }
 
+// state.js - Maintenance Form module
 // ===== INIT =====
 function showLoadingError(err) {
   const el = document.getElementById('loadingProgress');
@@ -1150,6 +1152,7 @@ function restoreState(state) {
     renderTasks();
   }
 
+// drive.js - Maintenance Form module
 // ===== SERVER TIME (works offline too) =====
 async function getServerTime() {
   if (IS_OFFLINE) { serverTimeOffset = 0; return; }
@@ -1279,6 +1282,7 @@ async function ensureDriveFolder() {
   }
 }
 
+// media.js - Maintenance Form module
 // ===== IMAGE UPLOAD COMPRESSION =====
 // Keep the camera's native pixel dimensions; reduce JPEG/WebP encoding size only.
 async function compressImageForUpload(file) {
@@ -1835,6 +1839,7 @@ async function captureMediaPhoto() {
 }
 
 // ===== ACCESS =====
+// dom.js - Maintenance Form module
 // ===== ACCESS LOG (per-trip wait timer) =====
 let accessWaitTimer = null;
 let activeWaitTripIndex = null;
@@ -2613,6 +2618,7 @@ function checkSubmitReady() {
   }
 }
 
+// sync.js - Maintenance Form module
 // ===== UPLOAD QUEUE =====
 function removeQueuedUpload(tempId) {
   if (!tempId) return;
@@ -2880,6 +2886,7 @@ window.addEventListener('online', () => {
   flushStatusRetryQueue();
 });
 
+// init.js - Maintenance Form module
 // ===== PDF GENERATION =====
 // Auto-load jsPDF on startup
 window.addEventListener('DOMContentLoaded', () => { loadJsPDF().catch(() => {}); });
